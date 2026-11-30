@@ -1,11 +1,15 @@
 package ompwrap
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 )
+
+const proxy = "http://127.0.0.1:8787"
 
 func TestLaunchArgvWrapsWithHeadroomWhenInstalled(t *testing.T) {
 	hr, err := exec.LookPath("headroom")
@@ -13,11 +17,11 @@ func TestLaunchArgvWrapsWithHeadroomWhenInstalled(t *testing.T) {
 		t.Skip("headroom not installed on this machine")
 	}
 
-	got, err := launchArgv(nil)
+	got, err := launchArgv(proxy, nil)
 	if err != nil {
 		t.Fatalf("launchArgv(nil): %v", err)
 	}
-	want := []string{hr, "wrap", "omp"}
+	want := []string{hr, "wrap", "omp", "--no-proxy", "--port", "8787"}
 	if len(got) != len(want) {
 		t.Fatalf("empty rest: got %v, want %v", got, want)
 	}
@@ -27,11 +31,11 @@ func TestLaunchArgvWrapsWithHeadroomWhenInstalled(t *testing.T) {
 		}
 	}
 
-	got, err = launchArgv([]string{"--model", "opus", "-p", "hi"})
+	got, err = launchArgv(proxy, []string{"--model", "opus", "-p", "hi"})
 	if err != nil {
 		t.Fatalf("launchArgv(rest): %v", err)
 	}
-	want = []string{hr, "wrap", "omp", "--", "--model", "opus", "-p", "hi"}
+	want = []string{hr, "wrap", "omp", "--no-proxy", "--port", "8787", "--", "--model", "opus", "-p", "hi"}
 	if len(got) != len(want) {
 		t.Fatalf("with rest: got %v, want %v", got, want)
 	}
@@ -55,7 +59,7 @@ func TestLaunchArgvFallsBackToPlainOmpWithoutHeadroom(t *testing.T) {
 
 	t.Setenv("PATH", dir)
 
-	got, err := launchArgv([]string{"--version"})
+	got, err := launchArgv(proxy, []string{"--version"})
 	if err != nil {
 		t.Fatalf("launchArgv: %v", err)
 	}
@@ -73,33 +77,42 @@ func TestLaunchArgvFallsBackToPlainOmpWithoutHeadroom(t *testing.T) {
 func TestLaunchArgvErrorsWhenNeitherInstalled(t *testing.T) {
 	t.Setenv("PATH", "/nonexistent-cly-ompwrap-test")
 
-	_, err := launchArgv(nil)
+	_, err := launchArgv(proxy, nil)
 	if err == nil {
 		t.Fatal("expected error when neither headroom nor omp on PATH")
 	}
 }
 
-// TestLaunchArgvRespectsHeadroomConfigToggle covers modules.ompwrap.headroom:
-// unset defaults to wrapping; `false` forces direct omp even with headroom on PATH.
-func TestLaunchArgvRespectsHeadroomConfigToggle(t *testing.T) {
+// TestLaunchArgvDirectWithoutProxy: no ready proxy means plain omp even
+// with headroom on PATH.
+func TestLaunchArgvDirectWithoutProxy(t *testing.T) {
 	ompPath, err := exec.LookPath("omp")
 	if err != nil {
 		t.Skip("omp not installed on this machine")
 	}
-
-	// Isolated HOME with no config file: key unset → default (wrap).
-	defaultHome := t.TempDir()
-	t.Setenv("HOME", defaultHome)
-
-	got, err := launchArgv([]string{"--version"})
+	got, err := launchArgv("", []string{"--version"})
 	if err != nil {
-		t.Fatalf("launchArgv with key unset: %v", err)
+		t.Fatal(err)
 	}
-	if filepath.Base(got[0]) != "headroom" || len(got) < 3 || got[1] != "wrap" || got[2] != "omp" {
-		t.Fatalf("expected headroom wrap omp by default, got %v", got)
+	if got[0] != ompPath || len(got) != 2 {
+		t.Fatalf("got %v, want [%s --version]", got, ompPath)
+	}
+}
+
+// TestReadyProxyURLRespectsConfigToggle covers modules.ompwrap.headroom:
+// unset defaults to using a healthy proxy; `false` skips it.
+func TestReadyProxyURLRespectsConfigToggle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"service":"headroom-proxy","ready":true}`))
+	}))
+	defer srv.Close()
+	t.Setenv("CLY_MODULES_CLAUDE_HEADROOM_PROXY_URL", srv.URL)
+
+	t.Setenv("HOME", t.TempDir())
+	if got := readyProxyURL(0); got != srv.URL {
+		t.Fatalf("key unset: got %q, want %q", got, srv.URL)
 	}
 
-	// Isolated HOME with headroom: false: direct omp.
 	disabledHome := t.TempDir()
 	configDir := filepath.Join(disabledHome, ".config", "cly")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
@@ -110,18 +123,7 @@ func TestLaunchArgvRespectsHeadroomConfigToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", disabledHome)
-
-	got, err = launchArgv([]string{"--version"})
-	if err != nil {
-		t.Fatalf("launchArgv disabled: %v", err)
-	}
-	want := []string{ompPath, "--version"}
-	if len(got) != len(want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("got %v, want %v", got, want)
-		}
+	if got := readyProxyURL(0); got != "" {
+		t.Fatalf("disabled: got %q, want empty", got)
 	}
 }

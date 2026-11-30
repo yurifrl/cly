@@ -41,11 +41,11 @@ modules:
     rust_file: ~/.config/cly/bundles/Rustfile
     tern_file: ~/.config/cly/bundles/Ternfile
   ompwrap:
-    headroom: true # launch `cly omp` (alias `o`) through `headroom wrap omp`; requires headroom on PATH
+    headroom: true # launch `cly omp` (alias `o`) through `headroom wrap omp --no-proxy` when the proxy is healthy; requires headroom on PATH
   claude:
     headroom:
-      enabled: true # launch claude through `headroom wrap claude` when headroom is on PATH (--no-headroom / --no-wrappers to skip)
-      proxy_url: http://127.0.0.1:8787 # proxy used for acp/tern modes (run `headroom proxy` under your process manager)
+      enabled: true # launch claude through `headroom wrap claude --no-proxy` when headroom is on PATH and the proxy is healthy (--no-headroom / --no-wrappers to skip)
+      proxy_url: http://127.0.0.1:8787 # the one Headroom proxy every launcher uses (claude, omp, acp/tern); run it under your process manager — cly waits up to 20s for it and never starts one
   notify:
     enabled: true
     sound: false

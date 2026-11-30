@@ -1,8 +1,8 @@
 package claude
 
 import (
-	"github.com/stretchr/testify/require"
-	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -138,11 +138,12 @@ func TestHeadroomEnabled(t *testing.T) {
 
 func TestHeadroomProxyURL(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Setenv("CLY_MODULES_CLAUDE_HEADROOM_PROXY_URL", "http://"+ln.Addr().String())
-	assert.Equal(t, "http://"+ln.Addr().String(), headroomProxyURL(ParsedArgs{}))
-	assert.Equal(t, "", headroomProxyURL(ParsedArgs{NoHeadroom: true}))
-	ln.Close()
-	assert.Equal(t, "", headroomProxyURL(ParsedArgs{}))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"service":"headroom-proxy","ready":true}`))
+	}))
+	t.Setenv("CLY_MODULES_CLAUDE_HEADROOM_PROXY_URL", srv.URL)
+	assert.Equal(t, srv.URL, readyProxyURL(ParsedArgs{}, 0))
+	assert.Equal(t, "", readyProxyURL(ParsedArgs{NoHeadroom: true}, 0))
+	srv.Close()
+	assert.Equal(t, "", readyProxyURL(ParsedArgs{}, 0))
 }

@@ -2,8 +2,9 @@
 // adds a --name / -n flag. When --name is provided it propagates the
 // session name through pkg/envs (which writes both the canonical and
 // legacy env vars) and renames the current cmux tab to match. All other
-// flags pass through to omp. When headroom is installed, omp is launched
-// through `headroom wrap omp` instead of directly.
+// flags pass through to omp. When headroom is installed and its proxy is
+// healthy, omp is launched through `headroom wrap omp --no-proxy` instead
+// of directly.
 package ompwrap
 
 import (
@@ -13,9 +14,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/yurifrl/cly/pkg/config"
 	"github.com/yurifrl/cly/pkg/envs"
+	"github.com/yurifrl/cly/pkg/headroom"
 )
 
 // defaultSessionFileNamePrefix is used when
@@ -23,8 +26,8 @@ import (
 const defaultSessionFileNamePrefix = "cly"
 
 // Run extracts ompwrap-owned flags (--name/-n) from args, applies their
-// side effects, then execs omp — via `headroom wrap omp` when headroom is
-// on PATH, else directly. Returns the launched process exit error (if
+// side effects, then execs omp — via `headroom wrap omp --no-proxy` when
+// headroom is on PATH and its proxy is ready, else directly. Returns the launched process exit error (if
 // any). args should NOT include argv[0].
 func Run(args []string) error {
 	name, rest := extractName(args)
@@ -52,7 +55,7 @@ func Run(args []string) error {
 		}
 	}
 
-	argv, err := launchArgv(rest)
+	argv, err := launchArgv(readyProxyURL(headroom.DefaultWait), rest)
 	if err != nil {
 		return err
 	}
@@ -66,21 +69,16 @@ func Run(args []string) error {
 	return cmd.Run()
 }
 
-// launchArgv builds the argv used to launch omp. When headroom is
-// installed on PATH and the modules.ompwrap.headroom config toggle is
-// enabled (default), omp runs through `headroom wrap omp` so its
-// Anthropic traffic routes through the Headroom optimization proxy; omp
-// args follow the wrapper's `--` separator. Otherwise omp is exec'd
+// launchArgv builds the argv used to launch omp. With a ready proxyURL and
+// headroom installed on PATH, omp runs through
+// `headroom wrap omp --no-proxy --port <port>` so its Anthropic traffic routes
+// through the machine's single Headroom proxy; omp args follow the wrapper's
+// `--` separator. Otherwise (proxyURL "" or no headroom) omp is exec'd
 // directly.
-func launchArgv(rest []string) ([]string, error) {
-	if headroomEnabled() {
+func launchArgv(proxyURL string, rest []string) ([]string, error) {
+	if proxyURL != "" {
 		if hrPath, err := exec.LookPath("headroom"); err == nil {
-			argv := []string{hrPath, "wrap", "omp"}
-			if len(rest) > 0 {
-				argv = append(argv, "--")
-				argv = append(argv, rest...)
-			}
-			return argv, nil
+			return headroom.WrapArgv(hrPath, "omp", proxyURL, rest)
 		}
 	}
 
@@ -91,11 +89,18 @@ func launchArgv(rest []string) ([]string, error) {
 	return append([]string{ompPath}, rest...), nil
 }
 
-// headroomEnabled reports whether omp should launch through
-// `headroom wrap omp`. Controlled by modules.ompwrap.headroom in config;
-// defaults to true when unset.
-func headroomEnabled() bool {
-	return config.GetBoolWithDefault("modules.ompwrap.headroom", true)
+// readyProxyURL returns the Headroom proxy URL when modules.ompwrap.headroom
+// is enabled (default true) and the proxy becomes healthy within wait;
+// otherwise "". cly never starts a proxy itself.
+func readyProxyURL(wait time.Duration) string {
+	if !config.GetBoolWithDefault("modules.ompwrap.headroom", true) {
+		return ""
+	}
+	url := headroom.ProxyURL()
+	if !headroom.WaitReady(url, wait) {
+		return ""
+	}
+	return url
 }
 
 // extractName scans args for --name/-n and returns (name, remaining).

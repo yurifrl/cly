@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/yurifrl/cly/pkg/envs"
+	"github.com/yurifrl/cly/pkg/headroom"
 )
 
 // Session represents a named session passed through to downstream
@@ -76,7 +77,7 @@ type ExecOption func(*execConfig)
 
 type execConfig struct {
 	taskListID  string
-	headroom    bool
+	headroomURL string
 	baseURL     string
 	ternRestore *TernRestore
 }
@@ -127,24 +128,26 @@ func WithAnthropicBaseURL(url string) ExecOption {
 	}
 }
 
-// WithHeadroom launches claude through `headroom wrap claude` when the
-// headroom binary is on PATH; otherwise claude is exec'd directly.
-func WithHeadroom(on bool) ExecOption {
+// WithHeadroom launches claude through `headroom wrap claude --no-proxy`
+// against the already-running proxy at proxyURL when the headroom binary is
+// on PATH. An empty proxyURL (headroom off or proxy not ready) execs claude
+// directly. The wrapper never starts a proxy of its own.
+func WithHeadroom(proxyURL string) ExecOption {
 	return func(c *execConfig) {
-		c.headroom = on
+		c.headroomURL = proxyURL
 	}
 }
 
-// claudeExec resolves the binary and argv used to launch claude. With
-// headroom enabled and installed it is `headroom wrap claude [-- args]`;
-// a missing headroom silently falls back to plain claude.
+// claudeExec resolves the binary and argv used to launch claude. With a
+// headroom proxy URL set and headroom installed it is
+// `headroom wrap claude --no-proxy --port <port> [-- args]`; a missing
+// headroom silently falls back to plain claude.
 func claudeExec(args []string, cfg execConfig) (string, []string, error) {
-	if cfg.headroom {
+	if cfg.headroomURL != "" {
 		if hr, err := exec.LookPath("headroom"); err == nil {
-			argv := []string{"headroom", "wrap", "claude"}
-			if len(args) > 0 {
-				argv = append(argv, "--")
-				argv = append(argv, args...)
+			argv, err := headroom.WrapArgv("headroom", "claude", cfg.headroomURL, args)
+			if err != nil {
+				return "", nil, err
 			}
 			return hr, argv, nil
 		}

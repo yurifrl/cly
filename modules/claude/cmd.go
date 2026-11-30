@@ -3,8 +3,6 @@ package claude
 import (
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -13,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	agentsession "github.com/yurifrl/cly/modules/agent-session"
 	"github.com/yurifrl/cly/pkg/config"
+	"github.com/yurifrl/cly/pkg/headroom"
 	"github.com/yurifrl/cly/pkg/session"
 )
 
@@ -21,7 +20,7 @@ func Register(parent *cobra.Command) {
 		Use:                "claude",
 		Aliases:            []string{"c"},
 		Short:              "Run Claude Code with session management",
-		Long:               "Wraps Claude Code with session naming and Zellij tab integration.\n\nPlain `c` opens the Claude Code CLI by default. --acp opens Tern's ACP agent view (`tern acp claude`) instead; modules.claude.open in config can change the default UI (claude, acp or tern/tclaude). Falls back to claude when the ACP/tern UI can't start; --cli forces claude.\n\nWhen claude is launched directly and headroom is on PATH, it runs through `headroom wrap claude` (modules.claude.headroom, default true). --no-headroom skips it; --no-wrappers skips all wrappers. In acp/tern modes ANTHROPIC_BASE_URL is pointed at the running headroom proxy (modules.claude.headroom.proxy_url) when reachable. --yolo in acp mode opens bypassPermissions and relies on the `cly claude-yolo-context` SessionStart hook for the safe-autonomous prompt.",
+		Long:               "Wraps Claude Code with session naming and Zellij tab integration.\n\nPlain `c` opens the Claude Code CLI by default. --acp opens Tern's ACP agent view (`tern acp claude`) instead; modules.claude.open in config can change the default UI (claude, acp or tern/tclaude). Falls back to claude when the ACP/tern UI can't start; --cli forces claude.\n\nWhen claude is launched directly and headroom is on PATH, it runs through `headroom wrap claude --no-proxy` (modules.claude.headroom, default true). cly never starts a proxy: it waits up to 20s for the one owned by your process manager (modules.claude.headroom.proxy_url) to be healthy, and launches claude without headroom if it isn't. --no-headroom skips it; --no-wrappers skips all wrappers. In acp/tern modes ANTHROPIC_BASE_URL is pointed at that proxy. --yolo in acp mode opens bypassPermissions and relies on the `cly claude-yolo-context` SessionStart hook for the safe-autonomous prompt.",
 		DisableFlagParsing: true,
 		RunE:               run,
 	}
@@ -83,7 +82,10 @@ func runRename(cmd *cobra.Command, args []string) error {
 
 func run(cmd *cobra.Command, args []string) error {
 	p := ParseArgs(args)
-	wrap := session.WithHeadroom(headroomEnabled(p))
+	// One readiness check feeds every launch path: `headroom wrap` for the
+	// claude CLI and ANTHROPIC_BASE_URL for acp/tern.
+	proxyURL := headroomProxyURL(p)
+	wrap := session.WithHeadroom(proxyURL)
 	restore := session.WithTernRestore(ternRestoreFlags(p), claudeArgs(p))
 
 	if p.Anonymous {
@@ -111,7 +113,7 @@ func run(cmd *cobra.Command, args []string) error {
 	// Plain `c` / `c --yolo` launch the claude CLI unless --acp or
 	// modules.claude.open picks another UI; that only returns if it can't
 	// start, then fall back to claude. Extra claude args or --cli → claude.
-	proxy := session.WithAnthropicBaseURL(headroomProxyURL(p))
+	proxy := session.WithAnthropicBaseURL(proxyURL)
 	extra := p.PassArgs
 	if p.Yolo {
 		extra = extra[len(session.YoloArgs()):]
@@ -197,30 +199,23 @@ func headroomEnabled(p ParsedArgs) bool {
 	return config.GetBoolWithDefault("modules.claude.headroom.enabled", true)
 }
 
-// headroomProxyURL returns the Headroom proxy base URL for launchers that
-// spawn claude themselves (tern acp, tclaude), where `headroom wrap` can't
-// be used. The proxy is expected to be running under a process manager;
-// nothing is started here. Returns "" when headroom is disabled or the
-// proxy isn't reachable, so claude then talks to Anthropic directly.
-// URL comes from modules.claude.headroom.proxy_url (default http://127.0.0.1:8787).
+// headroomProxyURL returns the base URL of the machine's Headroom proxy
+// once it is healthy, waiting up to headroom.DefaultWait for it (it is owned
+// by a process manager; nothing is started here). Returns "" when headroom is
+// disabled or the proxy never became ready, so claude then talks to
+// Anthropic directly. URL comes from modules.claude.headroom.proxy_url.
 func headroomProxyURL(p ParsedArgs) string {
+	return readyProxyURL(p, headroom.DefaultWait)
+}
+
+func readyProxyURL(p ParsedArgs, wait time.Duration) string {
 	if !headroomEnabled(p) {
 		return ""
 	}
-	raw := config.GetString("modules.claude.headroom.proxy_url")
-	if raw == "" {
-		raw = "http://127.0.0.1:8787"
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	raw := headroom.ProxyURL()
+	if !headroom.WaitReady(raw, wait) {
 		return ""
 	}
-	conn, err := net.DialTimeout("tcp", u.Host, 300*time.Millisecond)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  headroom proxy not reachable at %s; continuing without it\n", u.Host)
-		return ""
-	}
-	_ = conn.Close()
 	return raw
 }
 

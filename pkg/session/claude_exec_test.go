@@ -21,14 +21,14 @@ func TestClaudeExec_HeadroomWhenInstalled(t *testing.T) {
 	fakeBin(t, dir, "claude")
 	t.Setenv("PATH", dir)
 
-	path, argv, err := claudeExec([]string{"-r", "x"}, execConfig{headroom: true})
+	path, argv, err := claudeExec([]string{"-r", "x"}, execConfig{headroomURL: "http://127.0.0.1:8787"})
 	require.NoError(t, err)
 	assert.Equal(t, hr, path)
-	assert.Equal(t, []string{"headroom", "wrap", "claude", "--", "-r", "x"}, argv)
+	assert.Equal(t, []string{"headroom", "wrap", "claude", "--no-proxy", "--port", "8787", "--", "-r", "x"}, argv)
 
-	_, argv, err = claudeExec(nil, execConfig{headroom: true})
+	_, argv, err = claudeExec(nil, execConfig{headroomURL: "http://127.0.0.1:8787"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"headroom", "wrap", "claude"}, argv)
+	assert.Equal(t, []string{"headroom", "wrap", "claude", "--no-proxy", "--port", "8787"}, argv)
 }
 
 func TestClaudeExec_FallsBackWithoutHeadroom(t *testing.T) {
@@ -36,7 +36,7 @@ func TestClaudeExec_FallsBackWithoutHeadroom(t *testing.T) {
 	cl := fakeBin(t, dir, "claude")
 	t.Setenv("PATH", dir)
 
-	path, argv, err := claudeExec([]string{"-p"}, execConfig{headroom: true})
+	path, argv, err := claudeExec([]string{"-p"}, execConfig{headroomURL: "http://127.0.0.1:8787"})
 	require.NoError(t, err)
 	assert.Equal(t, cl, path)
 	assert.Equal(t, []string{"claude", "-p"}, argv)
