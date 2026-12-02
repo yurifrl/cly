@@ -71,10 +71,10 @@ func transcriptPath(sessionID string) string {
 	return best
 }
 
-// transcriptTitle returns the user-facing title from a transcript preamble.
+// TranscriptTitle returns the user-facing title from a transcript preamble.
 // OMP writes the explicit title record before conversation history; legacy
 // transcripts have only the session metadata title.
-func transcriptTitle(path string) string {
+func TranscriptTitle(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
@@ -119,7 +119,7 @@ func applyTranscriptMetadata(t *Target) {
 	if fi, err := os.Stat(path); err == nil {
 		t.UpdatedAt = float64(fi.ModTime().Unix())
 	}
-	if title := transcriptTitle(path); title != "" {
+	if title := TranscriptTitle(path); title != "" {
 		t.Title = title
 	}
 }

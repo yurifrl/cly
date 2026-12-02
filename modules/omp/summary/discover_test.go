@@ -142,8 +142,8 @@ func TestTranscriptTitle(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := transcriptTitle(writeTranscript(t, tc.lines...)); got != tc.want {
-				t.Fatalf("transcriptTitle() = %q, want %q", got, tc.want)
+			if got := TranscriptTitle(writeTranscript(t, tc.lines...)); got != tc.want {
+				t.Fatalf("TranscriptTitle() = %q, want %q", got, tc.want)
 			}
 		})
 	}
