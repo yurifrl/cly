@@ -23,6 +23,9 @@ func registerY(parent *cobra.Command) {
 		Use:   "y",
 		Short: "cly-owned pi coding agent tools",
 		Long:  "Namespace for cly's own pi helpers. Everything under `pi y` is a cly command (not forwarded to the pi binary).",
+		// Without these cobra shows help for an unknown subcommand and exits 0.
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
 	pianon.Register(y)
