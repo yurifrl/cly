@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	pitree "github.com/yurifrl/cly/modules/pi-tree"
+	agentstree "github.com/yurifrl/cly/modules/agents-tree"
 )
 
 // procSample is one process matched by the shared ps scan.
@@ -61,48 +61,31 @@ func scanAgentRSS(ctx context.Context, kinds ...string) ([]procSample, error) {
 type PiProc struct {
 	PID          int      `json:"pid"`
 	CWD          string   `json:"cwd"`
-	Label        string   `json:"label"`         // short label derived from CWD
+	Label        string   `json:"label"` // short label derived from CWD
 	RSSKB        int64    `json:"rss_kb"`
-	Workspace    string   `json:"workspace,omitempty"`
-	WorkspaceRef string   `json:"workspace_ref,omitempty"` // e.g. workspace:3
+	Workspace    string   `json:"workspace,omitempty"`     // Tern session name
+	WorkspaceRef string   `json:"workspace_ref,omitempty"` // Tern tab, e.g. "tab 3"
 	SessionNames []string `json:"session_names,omitempty"`
 }
 
-// PiProcesses returns every running `pi` instance with its RSS, CWD, and
-// (best-effort) matching pi-tree session names.
+// PiProcesses returns every running `pi` instance with its RSS and CWD, and
+// (when Tern runs) the Tern session, tab and pi session name holding it.
 func PiProcesses(ctx context.Context) ([]PiProc, error) {
 	samples, err := scanAgentRSS(ctx, "pi")
 	if err != nil {
 		return nil, err
 	}
 
-	// Build cwd -> (workspace, session names) map from pi-tree scan.
-	type wsInfo struct {
-		workspace string
-		ref       string
-		names     []string
+	type ternInfo struct {
+		session, tab, name string
 	}
-	cwdInfo := map[string]*wsInfo{}
-	if tree, err := pitree.ScanTree(); err == nil {
-		for _, ws := range tree {
-			for _, s := range ws.Sessions {
-				if !s.IsOpen || s.FilePath == "" {
-					continue
-				}
-				cwd := sessionFilePathToCWD(s.FilePath)
-				if cwd == "" {
-					continue
-				}
-				if _, ok := cwdInfo[cwd]; !ok {
-					cwdInfo[cwd] = &wsInfo{workspace: ws.Name, ref: ws.WorkspaceRef}
-				}
-				name := s.SessionName
-				if name == "" {
-					name = s.SessionID
-				}
-				cwdInfo[cwd].names = append(cwdInfo[cwd].names, name)
+	byPID := map[int]ternInfo{}
+	if tree, err := agentstree.Scan(agentstree.DefaultSys()); err == nil {
+		tree.Walk(func(s agentstree.Session, tab agentstree.Tab, a agentstree.Agent) {
+			if a.Kind == "pi" {
+				byPID[a.PID] = ternInfo{s.Name, fmt.Sprintf("tab %d", tab.Number), orID(a.Name, a.SessionID)}
 			}
-		}
+		})
 	}
 
 	var procs []PiProc
@@ -114,14 +97,23 @@ func PiProcesses(ctx context.Context) ([]PiProc, error) {
 			Label: labelForCWD(cwd),
 			RSSKB: s.RSSKB,
 		}
-		if info, ok := cwdInfo[cwd]; ok {
-			p.Workspace = info.workspace
-			p.WorkspaceRef = info.ref
-			p.SessionNames = info.names
+		if info, ok := byPID[s.PID]; ok {
+			p.Workspace = info.session
+			p.WorkspaceRef = info.tab
+			if info.name != "" {
+				p.SessionNames = []string{info.name}
+			}
 		}
 		procs = append(procs, p)
 	}
 	return procs, nil
+}
+
+func orID(name, id string) string {
+	if name != "" {
+		return name
+	}
+	return id
 }
 
 func processCWD(ctx context.Context, pid int) string {
@@ -142,16 +134,4 @@ func labelForCWD(cwd string) string {
 		return "?"
 	}
 	return filepath.Base(cwd)
-}
-
-// sessionFilePathToCWD reverses pi's session-dir encoding:
-//   /Users/yuri/.pi/agent/sessions/--Users-yuri-Workdir-Yuri-cly--/<file>.jsonl
-//   -> /Users/yuri/Workdir/Yuri/cly
-func sessionFilePathToCWD(p string) string {
-	dir := filepath.Base(filepath.Dir(p))
-	if !strings.HasPrefix(dir, "--") || !strings.HasSuffix(dir, "--") {
-		return ""
-	}
-	inner := strings.TrimPrefix(strings.TrimSuffix(dir, "--"), "--")
-	return "/" + strings.ReplaceAll(inner, "-", "/")
 }
