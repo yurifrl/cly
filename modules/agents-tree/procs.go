@@ -3,54 +3,46 @@ package agentstree
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
-// Proc is one process from the ps snapshot.
-type Proc struct {
-	PID  int
-	PPID int
-	Exe  string   // ps comm: executable path or name
-	Args []string // arguments after argv[0], split on spaces
-	Pane int64    // TERN_PANE from the process environment, 0 when absent
+// proc is one process. pid, ppid and exe come from the ps snapshot; args,
+// pane and start are read from the kernel on first use (see procTable.load),
+// so only agent candidates and their ancestors are ever read.
+type proc struct {
+	pid, ppid int
+	exe       string   // ps comm: executable path or name
+	args      []string // exact arguments after argv[0]
+	pane      int64    // TERN_PANE from the environment, 0 when absent
+	start     time.Time
+	loaded    bool
 }
 
-// procTable is the ps snapshot keyed by pid.
-type procTable map[int]Proc
-
-// psArgs are the three ps calls the snapshot is built from. comm must be the
-// last column of its own call because executable paths can hold spaces;
-// command is fetched with and without the environment so the environment
-// part (where TERN_PANE lives) is cut off exactly, and nothing else of it is
-// kept.
-var (
-	psComm    = []string{"-axww", "-o", "pid=,ppid=,comm="}
-	psCommand = []string{"-axww", "-o", "pid=,command="}
-	psEnv     = []string{"-axwwE", "-o", "pid=,command="}
-)
-
-func snapshotProcs(sys Sys) (procTable, error) {
-	commOut, err := sys.Run("ps", psComm...)
-	if err != nil {
-		return nil, err
-	}
-	cmdOut, err := sys.Run("ps", psCommand...)
-	if err != nil {
-		return nil, err
-	}
-	envOut, err := sys.Run("ps", psEnv...)
-	if err != nil {
-		return nil, err
-	}
-	return parseProcs(commOut, cmdOut, envOut), nil
+// procTable is the ps snapshot keyed by pid, with a lazy kernel reader.
+type procTable struct {
+	byPID map[int]*proc
+	info  func(pid int) (procInfo, error)
 }
 
-func parseProcs(commOut, cmdOut, envOut []byte) procTable {
-	commands := pidLines(cmdOut)
-	withEnv := pidLines(envOut)
-	procs := procTable{}
-	sc := bufio.NewScanner(bytes.NewReader(commOut))
+// psComm lists every process; comm is the last column because executable
+// paths can hold spaces.
+var psComm = []string{"-axww", "-o", "pid=,ppid=,comm="}
+
+func snapshotProcs(ctx context.Context, s sys) (*procTable, error) {
+	out, err := s.run(ctx, "ps", psComm...)
+	if err != nil {
+		return nil, err
+	}
+	return parseProcs(out, s.procInfo), nil
+}
+
+func parseProcs(out []byte, info func(int) (procInfo, error)) *procTable {
+	pt := &procTable{byPID: map[int]*proc{}, info: info}
+	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
@@ -62,122 +54,111 @@ func parseProcs(commOut, cmdOut, envOut []byte) procTable {
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		exe := strings.Join(f[2:], " ")
-		command := commands[pid]
-		procs[pid] = Proc{
-			PID:  pid,
-			PPID: ppid,
-			Exe:  exe,
-			Args: splitArgs(command, exe),
-			Pane: envPane(command, withEnv[pid]),
-		}
+		pt.byPID[pid] = &proc{pid: pid, ppid: ppid, exe: strings.Join(f[2:], " ")}
 	}
-	return procs
+	return pt
 }
 
-// pidLines maps "<pid> <rest>" lines to rest.
-func pidLines(out []byte) map[int]string {
-	m := map[int]string{}
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	for sc.Scan() {
-		line := strings.TrimLeft(sc.Text(), " ")
-		pidStr, rest, _ := strings.Cut(line, " ")
-		pid, err := strconv.Atoi(pidStr)
-		if err != nil {
-			continue
-		}
-		m[pid] = rest
+// sorted returns the processes by pid.
+func (pt *procTable) sorted() []*proc {
+	out := make([]*proc, 0, len(pt.byPID))
+	for _, p := range pt.byPID {
+		out = append(out, p)
 	}
-	return m
+	sort.Slice(out, func(i, j int) bool { return out[i].pid < out[j].pid })
+	return out
 }
 
-// splitArgs drops argv[0] from command. argv[0] is usually the executable
-// path (which may hold spaces), so it is cut as a prefix when it matches.
-func splitArgs(command, exe string) []string {
-	if exe != "" && strings.HasPrefix(command, exe) {
-		return strings.Fields(command[len(exe):])
+// load reads p's argv, pane and start time once. A process the kernel will
+// not describe (another user's, or gone) keeps empty values.
+func (pt *procTable) load(p *proc) *proc {
+	if p.loaded {
+		return p
 	}
-	f := strings.Fields(command)
-	if len(f) == 0 {
+	p.loaded = true
+	if info, err := pt.info(p.pid); err == nil {
+		if len(info.argv) > 0 {
+			p.args = info.argv[1:]
+		}
+		p.pane, p.start = info.pane, info.start
+	}
+	return p
+}
+
+// parent returns p's loaded parent, or nil at the top.
+func (pt *procTable) parent(p *proc) *proc {
+	if p.ppid <= 1 || p.ppid == p.pid {
 		return nil
 	}
-	return f[1:]
-}
-
-// envPane reads TERN_PANE from the environment part of a `ps -E` line: the
-// part after the plain command line.
-func envPane(command, withEnv string) int64 {
-	env, ok := strings.CutPrefix(withEnv, command)
-	if !ok {
-		return 0
+	if q, ok := pt.byPID[p.ppid]; ok {
+		return pt.load(q)
 	}
-	for _, kv := range strings.Fields(env) {
-		if v, ok := strings.CutPrefix(kv, "TERN_PANE="); ok {
-			n, _ := strconv.ParseInt(v, 10, 64)
-			return n
-		}
-	}
-	return 0
+	return nil
 }
 
 // anchor returns the Tern block a process runs in: its own TERN_PANE when
 // that is a known block, else the nearest ancestor's (a program that
 // scrubbed its environment still descends from the block's shell).
-func (pt procTable) anchor(p Proc, known func(int64) bool) int64 {
-	for i := 0; i < 64; i++ {
-		if p.Pane != 0 && known(p.Pane) {
-			return p.Pane
+func (pt *procTable) anchor(p *proc, known func(int64) bool) int64 {
+	for i := 0; p != nil && i < 64; i++ {
+		pt.load(p)
+		if p.pane != 0 && known(p.pane) {
+			return p.pane
 		}
-		parent, ok := pt[p.PPID]
-		if !ok || p.PPID == p.PID || p.PPID <= 1 {
-			return 0
-		}
-		p = parent
+		p = pt.parent(p)
 	}
 	return 0
 }
 
 // launchArgs returns p's own args followed by the args each launcher
-// ancestor passed after the kind token (`cly pi -n x`, `headroom wrap omp --
+// ancestor passed after the kind (`cly pi -n x`, `headroom wrap omp --
 // --resume f`). Launchers matter for pi, which overwrites its own argv with
 // its process title, leaving flags readable only on the processes above it.
-func (pt procTable) launchArgs(p Proc, kind string) [][]string {
-	sets := [][]string{p.Args}
+// The walk stops at the first ancestor that is not a launcher, such as the
+// block's shell.
+func (pt *procTable) launchArgs(p *proc, kind string) [][]string {
+	sets := [][]string{pt.load(p).args}
 	for i := 0; i < 8; i++ {
-		parent, ok := pt[p.PPID]
-		if !ok || p.PPID <= 1 {
+		p = pt.parent(p)
+		if p == nil {
 			break
 		}
-		after, ok := argsAfter(parent.Args, kind)
+		after, ok := launcherArgs(p.args, kind)
 		if !ok {
 			break
 		}
 		sets = append(sets, after)
-		p = parent
 	}
 	return sets
 }
 
-func argsAfter(args []string, token string) ([]string, bool) {
-	for i, a := range args {
-		if a == token {
-			return args[i+1:], true
+// launcherArgs reports whether args launch kind, as `<launcher> kind ...`
+// (cly pi) or `<launcher> wrap kind ...` (headroom wrap omp; headroom is a
+// python script, so its own path may come first), and returns what follows
+// kind.
+func launcherArgs(args []string, kind string) ([]string, bool) {
+	if len(args) > 0 && args[0] == kind {
+		return args[1:], true
+	}
+	for i := 0; i <= 1 && i+1 < len(args); i++ {
+		if args[i] == "wrap" && args[i+1] == kind {
+			return args[i+2:], true
 		}
 	}
 	return nil, false
 }
 
 // flagValue returns the value of the first of names found in any arg set,
-// accepting both "--flag value" and "--flag=value".
+// accepting both "--flag value" and "--flag=value". A following argument
+// that starts with "-" is another flag, not a value.
 func flagValue(sets [][]string, names ...string) string {
 	for _, args := range sets {
 		for i, a := range args {
 			for _, n := range names {
-				if a == n && i+1 < len(args) {
+				if a == n && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 					return args[i+1]
 				}
-				if v, ok := strings.CutPrefix(a, n+"="); ok {
+				if v, ok := strings.CutPrefix(a, n+"="); ok && v != "" {
 					return v
 				}
 			}

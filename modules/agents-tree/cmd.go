@@ -19,7 +19,7 @@ func NewCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			t, err := Scan(DefaultSys())
+			t, err := Scan(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -29,7 +29,7 @@ func NewCmd() *cobra.Command {
 				enc.SetIndent("", "  ")
 				return enc.Encode(t)
 			}
-			_, err = lipgloss.Fprintln(out, Render(t))
+			_, err = lipgloss.Fprintln(out, render(t))
 			return err
 		},
 	}

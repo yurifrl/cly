@@ -1,38 +1,47 @@
 package agentstree
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
-	"sort"
 	"strings"
 )
 
-// Sys is the outside world the scan reads: commands (tern, ps) and the home
-// directory holding agent session storage. Tests swap both.
-type Sys struct {
-	Run  func(name string, args ...string) ([]byte, error)
-	Home string
+// sys is the outside world the scan reads: commands (tern, ps), the kernel's
+// per-process info, and the home directory holding agent session storage.
+// Tests swap all three.
+type sys struct {
+	run      func(ctx context.Context, name string, args ...string) ([]byte, error)
+	procInfo func(pid int) (procInfo, error)
+	home     string
 }
 
-// DefaultSys runs real commands against the user's home.
-func DefaultSys() Sys {
+func defaultSys() sys {
 	home, _ := os.UserHomeDir()
-	return Sys{
-		Run:  func(name string, args ...string) ([]byte, error) { return exec.Command(name, args...).Output() },
-		Home: home,
+	return sys{
+		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, name, args...).Output()
+		},
+		procInfo: readProcInfo,
+		home:     home,
 	}
 }
 
 // Scan builds the tree: Tern sessions of every window, then each agent
-// process anchored to its block with its session resolved.
-func Scan(sys Sys) (Tree, error) {
-	sessions, err := ternSessions(sys)
+// process anchored to its block with its session resolved. kinds limits the
+// scan to those agent kinds (KindClaude, KindOmp, KindPi); none means all.
+func Scan(ctx context.Context, kinds ...string) (Tree, error) {
+	return scan(ctx, defaultSys(), kinds...)
+}
+
+func scan(ctx context.Context, s sys, kinds ...string) (Tree, error) {
+	sessions, err := ternSessions(ctx, s)
 	if err != nil {
 		return Tree{}, err
 	}
-	procs, err := snapshotProcs(sys)
+	procs, err := snapshotProcs(ctx, s)
 	if err != nil {
 		return Tree{}, fmt.Errorf("ps: %w", err)
 	}
@@ -48,19 +57,26 @@ func Scan(sys Sys) (Tree, error) {
 	}
 	known := func(id int64) bool { return blocks[id] != nil }
 
+	active := selectResolvers(kinds)
 	tree := Tree{Sessions: sessions, Unanchored: []Agent{}}
-	for _, p := range sortedProcs(procs) {
-		for _, r := range Resolvers {
-			if !r.Match(p) {
+	for _, p := range procs.sorted() {
+		if err := ctx.Err(); err != nil {
+			return Tree{}, err
+		}
+		for _, r := range active {
+			if !r.matchExe(p.exe) {
 				continue
 			}
-			c := Candidate{Proc: p, Args: procs.launchArgs(p, r.Kind()), Home: sys.Home}
+			c := candidate{proc: p, args: procs.launchArgs(p, r.kind()), home: s.home}
 			b := blocks[procs.anchor(p, known)]
 			if b != nil {
-				c.PaneSessionFile = b.sessionFile
+				c.paneSessionFile = b.sessionFile
 			}
-			info := r.Resolve(c)
-			a := Agent{Kind: r.Kind(), PID: p.PID, SessionID: info.SessionID, Name: info.Name, CWD: info.CWD}
+			inf, ok := r.resolve(c)
+			if !ok {
+				break
+			}
+			a := Agent{Kind: r.kind(), PID: p.pid, SessionID: inf.sessionID, Name: inf.name, CWD: inf.cwd}
 			if b != nil {
 				b.Agents = append(b.Agents, a)
 			} else {
@@ -72,20 +88,26 @@ func Scan(sys Sys) (Tree, error) {
 	return tree, nil
 }
 
-func sortedProcs(pt procTable) []Proc {
-	out := make([]Proc, 0, len(pt))
-	for _, p := range pt {
-		out = append(out, p)
+func selectResolvers(kinds []string) []resolver {
+	if len(kinds) == 0 {
+		return resolvers
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
+	var out []resolver
+	for _, r := range resolvers {
+		for _, k := range kinds {
+			if r.kind() == k {
+				out = append(out, r)
+			}
+		}
+	}
 	return out
 }
 
 // ternSessions reads every Tern window's sessions. `tern inspect` answers
 // for one window at a time, so with several windows attached each is asked
 // for by key.
-func ternSessions(sys Sys) ([]Session, error) {
-	first, err := ternInspectWindow(sys, nil)
+func ternSessions(ctx context.Context, s sys) ([]Session, error) {
+	first, err := ternInspectWindow(ctx, s, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -97,29 +119,29 @@ func ternSessions(sys Sys) ([]Session, error) {
 		}
 		return first.sessions(window), nil
 	}
-	var all []Session
+	all := []Session{}
 	seen := map[int64]bool{}
 	for _, k := range keys {
-		in, err := ternInspectWindow(sys, &k)
+		in, err := ternInspectWindow(ctx, s, &k)
 		if err != nil {
 			return nil, err
 		}
-		for _, s := range in.sessions(k) {
-			if !seen[s.ID] {
-				seen[s.ID] = true
-				all = append(all, s)
+		for _, sess := range in.sessions(k) {
+			if !seen[sess.ID] {
+				seen[sess.ID] = true
+				all = append(all, sess)
 			}
 		}
 	}
 	return all, nil
 }
 
-func ternInspectWindow(sys Sys, window *string) (ternInspect, error) {
+func ternInspectWindow(ctx context.Context, s sys, window *string) (ternInspect, error) {
 	args := []string{"inspect", "--json"}
 	if window != nil {
 		args = append(args, "--window", *window)
 	}
-	out, err := sys.Run("tern", args...)
+	out, err := s.run(ctx, "tern", args...)
 	if err != nil {
 		return ternInspect{}, ternError(err)
 	}

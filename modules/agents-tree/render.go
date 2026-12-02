@@ -21,9 +21,9 @@ var (
 	}
 )
 
-// Render draws the tree like the Tern sidebar: one root per session, one
+// render draws the tree like the Tern sidebar: one root per session, one
 // line per tab, and the tab's agents nested under it.
-func Render(t Tree) string {
+func render(t Tree) string {
 	var parts []string
 	for _, s := range t.Sessions {
 		root := newTree(sessionStyle.Render(s.Name))

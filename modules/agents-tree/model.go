@@ -3,6 +3,13 @@
 // it, with their session ids and names. It backs `cly agents tree`.
 package agentstree
 
+// Agent kinds the scan knows.
+const (
+	KindClaude = "claude"
+	KindOmp    = "omp"
+	KindPi     = "pi"
+)
+
 // Tree is the whole listing: Tern sessions in sidebar order, plus agents
 // whose process could not be anchored to any Tern block.
 type Tree struct {
@@ -49,13 +56,14 @@ type Agent struct {
 	CWD       string `json:"cwd"`
 }
 
-// Walk calls fn for every anchored agent with the session and tab holding it.
-func (t Tree) Walk(fn func(s Session, tab Tab, a Agent)) {
+// Walk calls fn for every anchored agent with the session, tab and block
+// holding it.
+func (t Tree) Walk(fn func(s Session, tab Tab, b Block, a Agent)) {
 	for _, s := range t.Sessions {
 		for _, tab := range s.Tabs {
 			for _, b := range tab.Blocks {
 				for _, a := range b.Agents {
-					fn(s, tab, a)
+					fn(s, tab, b, a)
 				}
 			}
 		}

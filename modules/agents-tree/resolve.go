@@ -1,75 +1,88 @@
 package agentstree
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	ompsummary "github.com/yurifrl/cly/modules/omp/summary"
+	"github.com/yurifrl/cly/pkg/sessionstore"
 )
 
-// Candidate is a matched agent process with what a resolver may use to find
-// its session.
-type Candidate struct {
-	Proc Proc
-	// Args are the process's own args, then the args its launcher ancestors
+// candidate is a process whose executable matched a kind, with what a
+// resolver may use to find its session.
+type candidate struct {
+	proc *proc
+	// args are the process's own args, then the args its launcher ancestors
 	// passed after the agent's name (see procTable.launchArgs).
-	Args [][]string
-	// PaneSessionFile is the session file Tern reports for the block the
+	args [][]string
+	// paneSessionFile is the session file Tern reports for the block the
 	// process runs in (omp sets it through OSC 1337 SetUserVar).
-	PaneSessionFile string
-	Home            string
+	paneSessionFile string
+	home            string
 }
 
-// Info is what a resolver found about a session. Empty fields are unknown.
-type Info struct {
-	SessionID string
-	Name      string
-	CWD       string
+// info is what a resolver found about a session. Empty fields are unknown.
+type info struct {
+	sessionID, name, cwd string
 }
 
-// Resolver recognises one agent kind and resolves a process's session.
-type Resolver interface {
-	Kind() string
-	Match(p Proc) bool
-	Resolve(c Candidate) Info
+// resolver recognises one agent kind and resolves a process's session.
+// matchExe is a cheap test on the ps snapshot; resolve may still reject the
+// process (ok false) once its arguments are known.
+type resolver interface {
+	kind() string
+	matchExe(exe string) bool
+	resolve(c candidate) (inf info, ok bool)
 }
 
-// Resolvers are the agent kinds the scan looks for.
-var Resolvers = []Resolver{claudeResolver{}, ompResolver{}, piResolver{}}
+// resolvers are the agent kinds the scan looks for.
+var resolvers = []resolver{claudeResolver{}, ompResolver{}, piResolver{}}
 
 // claude: the real binary (not the `headroom wrap claude` python wrapper)
-// writes ~/.claude/sessions/<pid>.json with sessionId, name and cwd. A
-// process without one falls back to --resume / --session-id on its argv
-// (Tern's ACP view starts claude with --resume=<id>).
+// writes ~/.claude/sessions/<pid>.json with sessionId, name, cwd and
+// procStart. A file whose procStart is not this process's start time was left
+// by a dead process whose pid got reused, and is ignored. Without a valid
+// file the id comes from --resume / --session-id on the argv (Tern's ACP
+// view starts claude with --resume=<id>).
 type claudeResolver struct{}
 
-func (claudeResolver) Kind() string { return "claude" }
+func (claudeResolver) kind() string { return KindClaude }
 
-func (claudeResolver) Match(p Proc) bool { return base(p.Exe) == "claude" }
+func (claudeResolver) matchExe(exe string) bool { return base(exe) == "claude" }
 
-func (claudeResolver) Resolve(c Candidate) Info {
-	path := filepath.Join(c.Home, ".claude", "sessions", strconv.Itoa(c.Proc.PID)+".json")
+func (claudeResolver) resolve(c candidate) (info, bool) {
+	path := filepath.Join(c.home, ".claude", "sessions", strconv.Itoa(c.proc.pid)+".json")
 	if data, err := os.ReadFile(path); err == nil {
 		var rec struct {
-			PID       int    `json:"pid"`
 			SessionID string `json:"sessionId"`
 			Name      string `json:"name"`
 			CWD       string `json:"cwd"`
+			ProcStart string `json:"procStart"`
 		}
-		if json.Unmarshal(data, &rec) == nil && rec.PID == c.Proc.PID && rec.SessionID != "" {
-			return Info{SessionID: rec.SessionID, Name: rec.Name, CWD: rec.CWD}
+		if json.Unmarshal(data, &rec) == nil && rec.SessionID != "" && sameStart(rec.ProcStart, c.proc.start) {
+			return info{sessionID: rec.SessionID, name: rec.Name, cwd: rec.CWD}, true
 		}
 	}
-	if len(c.Args) == 0 {
-		return Info{}
+	return info{sessionID: flagValue(c.args[:1], "--resume", "-r", "--session-id")}, true
+}
+
+// sameStart compares claude's procStart ("Wed Dec  2 01:50:16 2026", UTC, as
+// `TZ=UTC ps -o lstart` prints it) with the process start time. Unknown on
+// either side counts as the same.
+func sameStart(procStart string, start time.Time) bool {
+	if procStart == "" || start.IsZero() {
+		return true
 	}
-	return Info{SessionID: flagValue(c.Args[:1], "--resume", "-r", "--session-id")}
+	t, err := time.ParseInLocation(time.ANSIC, procStart, time.UTC)
+	if err != nil {
+		return true
+	}
+	d := start.Unix() - t.Unix()
+	return d >= -1 && d <= 1
 }
 
 // omp: Tern's pane session file is the live one (omp updates it when the
@@ -79,30 +92,28 @@ func (claudeResolver) Resolve(c Candidate) Info {
 // its background worker daemon is not an agent.
 type ompResolver struct{}
 
-func (ompResolver) Kind() string { return "omp" }
+func (ompResolver) kind() string { return KindOmp }
 
-func (ompResolver) Match(p Proc) bool {
-	if base(p.Exe) != "omp" && !strings.Contains(p.Exe, "/omp/versions/") {
-		return false
-	}
-	for _, a := range p.Args {
-		if a == "__omp_worker_daemon" {
-			return false
-		}
-	}
-	return true
+func (ompResolver) matchExe(exe string) bool {
+	return base(exe) == "omp" || strings.Contains(exe, "/omp/versions/")
 }
 
-func (ompResolver) Resolve(c Candidate) Info {
-	ref := c.PaneSessionFile
+func (ompResolver) resolve(c candidate) (info, bool) {
+	for _, a := range c.proc.args {
+		if a == "__omp_worker_daemon" {
+			return info{}, false
+		}
+	}
+	ref := c.paneSessionFile
 	if ref == "" {
-		ref = flagValue(c.Args, "--restore", "--resume", "-r", "--session")
+		ref = flagValue(c.args, "--restore", "--resume", "-r", "--session")
 	}
-	if !isSessionPath(ref) {
-		return Info{SessionID: ref}
+	path := sessionPath(ref, sessionstore.OmpDir(c.home))
+	if path == "" {
+		return info{sessionID: ref}, true
 	}
-	h := readSessionHeader(ref)
-	return Info{SessionID: orDefault(h.ID, idFromFileName(ref)), Name: ompsummary.TranscriptTitle(ref), CWD: h.CWD}
+	h := sessionstore.ReadHeader(path)
+	return info{sessionID: orDefault(h.ID, sessionstore.IDFromPath(path)), name: ompsummary.TranscriptTitle(path), cwd: h.CWD}, true
 }
 
 // pi: pi replaces its argv with its process title ("pi") and keeps no
@@ -112,98 +123,44 @@ func (ompResolver) Resolve(c Candidate) Info {
 // A pi started bare in a shell resolves to an empty session id.
 type piResolver struct{}
 
-func (piResolver) Kind() string { return "pi" }
+func (piResolver) kind() string { return KindPi }
 
-func (piResolver) Match(p Proc) bool { return base(p.Exe) == "pi" }
+func (piResolver) matchExe(exe string) bool { return base(exe) == "pi" }
 
-func (piResolver) Resolve(c Candidate) Info {
-	info := Info{Name: flagValue(c.Args, "--name", "-n")}
-	ref := flagValue(c.Args, "--session", "--session-id")
+func (piResolver) resolve(c candidate) (info, bool) {
+	inf := info{name: flagValue(c.args, "--name", "-n")}
+	ref := flagValue(c.args, "--session", "--session-id")
+	path := sessionPath(ref, sessionstore.PiDir(c.home))
+	if path == "" {
+		inf.sessionID = ref
+		return inf, true
+	}
+	h := sessionstore.ReadHeader(path)
+	inf.sessionID = orDefault(h.ID, sessionstore.IDFromPath(path))
+	inf.cwd = h.CWD
+	if name := sessionstore.PiSessionName(path); name != "" {
+		inf.name = name
+	}
+	return inf, true
+}
+
+// sessionPath turns a session reference (a file path or an id) into a file
+// under root; "" when it names no file there.
+func sessionPath(ref, root string) string {
 	if ref == "" {
-		return info
+		return ""
 	}
-	path := ref
-	if !isSessionPath(ref) {
-		info.SessionID = ref
-		matches, _ := filepath.Glob(filepath.Join(c.Home, ".pi", "agent", "sessions", "*", "*"+ref+".jsonl"))
-		if len(matches) != 1 {
-			return info
-		}
-		path = matches[0]
+	if isSessionPath(ref) {
+		return ref
 	}
-	h := readSessionHeader(path)
-	info.SessionID = orDefault(h.ID, orDefault(info.SessionID, idFromFileName(path)))
-	info.CWD = h.CWD
-	if name := piSessionName(path); name != "" {
-		info.Name = name
-	}
-	return info
+	return sessionstore.FindFile(root, ref)
 }
 
 func isSessionPath(ref string) bool {
 	return strings.Contains(ref, "/") || strings.HasSuffix(ref, ".jsonl")
 }
 
-// sessionHeader is the {"type":"session"} record omp and pi write near the
-// top of a session file.
-type sessionHeader struct {
-	ID  string `json:"id"`
-	CWD string `json:"cwd"`
-}
-
-func readSessionHeader(path string) sessionHeader {
-	f, err := os.Open(path)
-	if err != nil {
-		return sessionHeader{}
-	}
-	defer f.Close()
-	const preamble = 8 << 10
-	sc := bufio.NewScanner(io.LimitReader(f, preamble))
-	sc.Buffer(make([]byte, 1024), preamble)
-	for sc.Scan() {
-		var rec struct {
-			Type string `json:"type"`
-			sessionHeader
-		}
-		if json.Unmarshal(sc.Bytes(), &rec) == nil && rec.Type == "session" {
-			return rec.sessionHeader
-		}
-	}
-	return sessionHeader{}
-}
-
-// piSessionName is the name of the last session_info record (pi writes one
-// whenever the session is named).
-func piSessionName(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	name := ""
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		if !bytes.Contains(line, []byte(`"session_info"`)) {
-			continue
-		}
-		var rec struct {
-			Type string `json:"type"`
-			Name string `json:"name"`
-		}
-		if json.Unmarshal(line, &rec) == nil && rec.Type == "session_info" && rec.Name != "" {
-			name = rec.Name
-		}
-	}
-	return name
-}
-
-// idFromFileName reads the id from "<timestamp>_<id>.jsonl".
-func idFromFileName(path string) string {
-	stem := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	if i := strings.LastIndex(stem, "_"); i >= 0 {
-		return stem[i+1:]
-	}
-	return ""
-}
-
+// orDefault returns v, or def when v is empty.
 func orDefault(v, def string) string {
 	if v != "" {
 		return v

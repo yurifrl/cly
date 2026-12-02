@@ -32,7 +32,7 @@ const daemonSyncInterval = 3 * time.Second
 func Register(parent *cobra.Command) {
 	cmd := &cobra.Command{
 		Use:   "agents",
-		Short: "Sync .agents configs to IDE directories",
+		Short: "Sync .agents configs to IDE directories and list running agent sessions",
 		Long:  "Synchronize repository .agents configurations to IDE-specific directories (.claude, .opencode, .crush).",
 	}
 
