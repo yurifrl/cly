@@ -11,7 +11,6 @@ import (
 	clypi "github.com/yurifrl/cly/modules/pi"
 	pianon "github.com/yurifrl/cly/modules/pi-anon"
 	pireload "github.com/yurifrl/cly/modules/pi-reload"
-	pitree "github.com/yurifrl/cly/modules/pi-tree"
 )
 
 // registerY attaches the `y` subcommand to the wrapped `pi` command.
@@ -26,7 +25,6 @@ func registerY(parent *cobra.Command) {
 		Long:  "Namespace for cly's own pi helpers. Everything under `pi y` is a cly command (not forwarded to the pi binary).",
 	}
 
-	pitree.Register(y)
 	pianon.Register(y)
 	pireload.Register(y)
 	clypi.Register(y)
