@@ -63,8 +63,9 @@ type PiProc struct {
 	CWD          string   `json:"cwd"`
 	Label        string   `json:"label"` // short label derived from CWD
 	RSSKB        int64    `json:"rss_kb"`
-	Workspace    string   `json:"workspace,omitempty"`     // Tern session name
-	WorkspaceRef string   `json:"workspace_ref,omitempty"` // Tern tab, e.g. "tab 3"
+	Workspace    string   `json:"workspace,omitempty"`  // Tern session name
+	TernTab      int      `json:"tern_tab,omitempty"`   // tab number in that session
+	TernBlock    int64    `json:"tern_block,omitempty"` // block (pane) id pi runs in
 	SessionNames []string `json:"session_names,omitempty"`
 }
 
@@ -76,15 +77,18 @@ func PiProcesses(ctx context.Context) ([]PiProc, error) {
 		return nil, err
 	}
 
-	type ternInfo struct {
-		session, tab, name string
-	}
-	byPID := map[int]ternInfo{}
-	if tree, err := agentstree.Scan(agentstree.DefaultSys()); err == nil {
-		tree.Walk(func(s agentstree.Session, tab agentstree.Tab, a agentstree.Agent) {
-			if a.Kind == "pi" {
-				byPID[a.PID] = ternInfo{s.Name, fmt.Sprintf("tab %d", tab.Number), orID(a.Name, a.SessionID)}
+	byPID := map[int]PiProc{}
+	if tree, err := agentstree.Scan(ctx, agentstree.KindPi); err == nil {
+		tree.Walk(func(sess agentstree.Session, tab agentstree.Tab, b agentstree.Block, a agentstree.Agent) {
+			p := PiProc{Workspace: sess.Name, TernTab: tab.Number, TernBlock: b.ID}
+			name := a.Name
+			if name == "" {
+				name = a.SessionID
 			}
+			if name != "" {
+				p.SessionNames = []string{name}
+			}
+			byPID[a.PID] = p
 		})
 	}
 
@@ -97,23 +101,12 @@ func PiProcesses(ctx context.Context) ([]PiProc, error) {
 			Label: labelForCWD(cwd),
 			RSSKB: s.RSSKB,
 		}
-		if info, ok := byPID[s.PID]; ok {
-			p.Workspace = info.session
-			p.WorkspaceRef = info.tab
-			if info.name != "" {
-				p.SessionNames = []string{info.name}
-			}
+		if t, ok := byPID[s.PID]; ok {
+			p.Workspace, p.TernTab, p.TernBlock, p.SessionNames = t.Workspace, t.TernTab, t.TernBlock, t.SessionNames
 		}
 		procs = append(procs, p)
 	}
 	return procs, nil
-}
-
-func orID(name, id string) string {
-	if name != "" {
-		return name
-	}
-	return id
 }
 
 func processCWD(ctx context.Context, pid int) string {

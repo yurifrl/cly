@@ -50,21 +50,21 @@ type agentRow struct {
 	cwd       string
 	label     string
 	workspace string
-	ref       string
+	target    target
 	sessions  []string // pi only
 }
 
 func piRow(p PiProc) agentRow {
 	return agentRow{
 		kind: "pi", pid: p.PID, rssKB: p.RSSKB, cwd: p.CWD, label: p.Label,
-		workspace: p.Workspace, ref: p.WorkspaceRef, sessions: p.SessionNames,
+		workspace: p.Workspace, target: ternTarget(p.TernBlock, p.TernTab), sessions: p.SessionNames,
 	}
 }
 
 func ompRow(p OmpProc) agentRow {
 	return agentRow{
 		kind: "omp", pid: p.PID, rssKB: p.RSSKB, cwd: p.CWD, label: p.Label,
-		workspace: p.Workspace, ref: p.WorkspaceRef,
+		workspace: p.Workspace, target: cmuxTarget(p.WorkspaceRef),
 	}
 }
 
@@ -100,7 +100,7 @@ func (i agentItem) headline() string {
 	if ws == "" {
 		ws = "?"
 	}
-	ref := i.row.ref
+	ref := i.row.target.label
 	if ref == "" {
 		ref = "—"
 	}
@@ -551,7 +551,7 @@ func (m tuiModel) detailView() string {
 		tuiDimStyle.Render("Kind        ") + kindLabel(p.kind),
 		tuiDimStyle.Render("RSS         ") + tuiSizeStyle.Render(FormatSize(p.rssKB)),
 		tuiDimStyle.Render("Workspace   ") + tuiWsStyle.Render(orDash(p.workspace)),
-		tuiDimStyle.Render("Ref         ") + orDash(p.ref),
+		tuiDimStyle.Render("Target      ") + orDash(p.target.label),
 		tuiDimStyle.Render("Label       ") + orDash(p.label),
 		tuiDimStyle.Render("CWD         ") + orDash(p.cwd),
 	}
@@ -575,41 +575,44 @@ func orDash(s string) string {
 
 func gotoCmd(p agentRow) tea.Cmd {
 	return func() tea.Msg {
-		if p.ref == "" {
-			return actionDoneMsg{ok: false, msg: fmt.Sprintf("PID %d: no cmux workspace ref", p.pid)}
+		if err := checkTarget(p); err != nil {
+			return *err
 		}
-		if _, err := exec.LookPath("cmux"); err != nil {
-			return actionDoneMsg{ok: false, msg: "cmux binary not on PATH"}
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		out, err := exec.CommandContext(ctx, "cmux", "select-workspace", "--workspace", p.ref).CombinedOutput()
+		argv := p.target.gotoArgv()
+		out, err := exec.CommandContext(context.Background(), argv[0], argv[1:]...).CombinedOutput()
 		if err != nil {
-			return actionDoneMsg{ok: false, msg: fmt.Sprintf("select-workspace failed: %v: %s", err, strings.TrimSpace(string(out)))}
+			return actionDoneMsg{ok: false, msg: fmt.Sprintf("%s failed: %v: %s", strings.Join(argv[:2], " "), err, strings.TrimSpace(string(out)))}
 		}
-		return actionDoneMsg{ok: true, msg: "switched to " + p.ref + " (" + p.workspace + ")"}
+		return actionDoneMsg{ok: true, msg: "switched to " + p.target.label + " (" + p.workspace + ")"}
 	}
 }
 
 func sendCmd(p agentRow, text string) tea.Cmd {
 	return func() tea.Msg {
-		if p.ref == "" {
-			return actionDoneMsg{ok: false, msg: fmt.Sprintf("PID %d: no cmux workspace ref", p.pid)}
+		if err := checkTarget(p); err != nil {
+			return *err
 		}
-		if _, err := exec.LookPath("cmux"); err != nil {
-			return actionDoneMsg{ok: false, msg: "cmux binary not on PATH"}
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		// Send the text, then press Enter to submit.
-		if out, err := exec.CommandContext(ctx, "cmux", "send", "--workspace", p.ref, text).CombinedOutput(); err != nil {
-			return actionDoneMsg{ok: false, msg: fmt.Sprintf("send failed: %v: %s", err, strings.TrimSpace(string(out)))}
+		for _, argv := range p.target.sendArgv(text) {
+			if out, err := exec.CommandContext(context.Background(), argv[0], argv[1:]...).CombinedOutput(); err != nil {
+				return actionDoneMsg{ok: false, msg: fmt.Sprintf("%s failed: %v: %s", strings.Join(argv[:2], " "), err, strings.TrimSpace(string(out)))}
+			}
 		}
-		if out, err := exec.CommandContext(ctx, "cmux", "send-key", "--workspace", p.ref, "enter").CombinedOutput(); err != nil {
-			return actionDoneMsg{ok: false, msg: fmt.Sprintf("send-key enter failed: %v: %s", err, strings.TrimSpace(string(out)))}
-		}
-		return actionDoneMsg{ok: true, msg: fmt.Sprintf("sent %q → %s", truncate(text, 40), p.ref)}
+		return actionDoneMsg{ok: true, msg: fmt.Sprintf("sent %q → %s", truncate(text, 40), p.target.label)}
 	}
+}
+
+// checkTarget says why a row's switch/send action cannot run: no target, or
+// its multiplexer's command is missing. nil when it can.
+func checkTarget(p agentRow) *actionDoneMsg {
+	bin := p.target.bin()
+	if bin == "" {
+		return &actionDoneMsg{ok: false, msg: fmt.Sprintf("PID %d: no cmux workspace or Tern block to act on", p.pid)}
+	}
+	if _, err := exec.LookPath(bin); err != nil {
+		return &actionDoneMsg{ok: false, msg: bin + " binary not on PATH"}
+	}
+	return nil
 }
 
 func killCmd(p agentRow, sig syscall.Signal, currentPID int) tea.Cmd {
