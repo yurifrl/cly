@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/yurifrl/cly/pkg/cmux"
+	"github.com/yurifrl/cly/pkg/sessionstore"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -35,40 +35,13 @@ var sessionsDir = func() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".omp", "agent", "sessions")
+	return sessionstore.OmpDir(home)
 }
 
-// transcriptPath resolves a session id to its transcript file:
-// ~/.omp/agent/sessions/*/*_<session_id>.jsonl, newest mtime wins (the same
-// id can appear under several munged cwd dirs; newest is the live one).
+// transcriptPath resolves a session id to its transcript file (newest wins
+// when the same id appears under several munged cwd dirs).
 func transcriptPath(sessionID string) string {
-	dir := sessionsDir()
-	if dir == "" || sessionID == "" {
-		return ""
-	}
-	matches, _ := filepath.Glob(filepath.Join(dir, "*", "*_"+sessionID+".jsonl"))
-	if len(matches) == 0 {
-		// Some layouts write the bare id as the filename.
-		matches, _ = filepath.Glob(filepath.Join(dir, "*", sessionID+".jsonl"))
-	}
-	if len(matches) == 0 {
-		return ""
-	}
-	best := matches[0]
-	bestMod, err := os.Stat(best)
-	if err != nil {
-		return ""
-	}
-	for _, m := range matches[1:] {
-		mm, err := os.Stat(m)
-		if err != nil {
-			continue
-		}
-		if mm.ModTime().After(bestMod.ModTime()) {
-			best, bestMod = m, mm
-		}
-	}
-	return best
+	return sessionstore.FindFile(sessionsDir(), sessionID)
 }
 
 // TranscriptTitle returns the user-facing title from a transcript preamble.

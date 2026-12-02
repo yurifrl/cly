@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/yurifrl/cly/pkg/sessionstore"
 )
 
 type foundSession struct {
@@ -35,7 +36,7 @@ func findSessionCmd() *cobra.Command {
 
 			var matches []foundSession
 			for _, f := range files {
-				id := extractIDFromJsonlPath(f.Path)
+				id := sessionstore.IDFromPath(f.Path)
 				if id != query && !strings.HasPrefix(id, query) {
 					continue
 				}
@@ -45,7 +46,7 @@ func findSessionCmd() *cobra.Command {
 					Provider:     f.Provider,
 					JsonlPath:    f.Path,
 					Mtime:        f.Mtime.Format("2006-01-02 15:04"),
-					Cwd:          readCwdFromJsonl(f.Path),
+					Cwd:          sessionstore.ReadHeader(f.Path).CWD,
 					FirstUserMsg: firstMsg,
 				}
 				if e := FindByIDAny(catalog, id); e != nil {

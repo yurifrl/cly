@@ -1,14 +1,13 @@
 package agentsession
 
 import (
-	"bufio"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/yurifrl/cly/pkg/sessionstore"
 )
 
 func resumeCmd() *cobra.Command {
@@ -101,40 +100,22 @@ func lookupCwdForSession(id, provider string) string {
 	}
 	var candidates []string
 	if provider == "" || provider == "omp" {
-		m, _ := filepath.Glob(filepath.Join(home, ".omp", "agent", "sessions", "*", "*"+id+".jsonl"))
-		candidates = append(candidates, m...)
+		if f := sessionstore.FindFile(sessionstore.OmpDir(home), id); f != "" {
+			candidates = append(candidates, f)
+		}
 	}
 	if provider == "" || provider == "pi" {
-		m, _ := filepath.Glob(filepath.Join(home, ".pi", "agent", "sessions", "*", "*"+id+".jsonl"))
-		candidates = append(candidates, m...)
+		if f := sessionstore.FindFile(sessionstore.PiDir(home), id); f != "" {
+			candidates = append(candidates, f)
+		}
 	}
 	if provider == "" || provider == "claude" {
 		m, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", id+".jsonl"))
 		candidates = append(candidates, m...)
 	}
 	for _, p := range candidates {
-		if cwd := readCwdFromJsonl(p); cwd != "" {
+		if cwd := sessionstore.ReadHeader(p).CWD; cwd != "" {
 			return cwd
-		}
-	}
-	return ""
-}
-
-func readCwdFromJsonl(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1024*1024), 4*1024*1024)
-	for i := 0; i < 5 && scanner.Scan(); i++ {
-		var v map[string]any
-		if err := json.Unmarshal(scanner.Bytes(), &v); err != nil {
-			continue
-		}
-		if s, _ := v["cwd"].(string); s != "" {
-			return s
 		}
 	}
 	return ""

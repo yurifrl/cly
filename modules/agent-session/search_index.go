@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"github.com/yurifrl/cly/pkg/sessionstore"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,7 +143,7 @@ func rebuildSearchIndex(idx *searchIndex, catalog Sessions) error {
 	seen := make(map[string]bool, len(files))
 
 	for _, f := range files {
-		id := extractIDFromJsonlPath(f.Path)
+		id := sessionstore.IDFromPath(f.Path)
 		if id == "" {
 			continue
 		}
@@ -182,14 +183,6 @@ func rebuildSearchIndex(idx *searchIndex, catalog Sessions) error {
 		}
 	}
 	return nil
-}
-
-func extractIDFromJsonlPath(p string) string {
-	base := strings.TrimSuffix(filepath.Base(p), ".jsonl")
-	if i := strings.LastIndex(base, "_"); i >= 0 {
-		return base[i+1:]
-	}
-	return base
 }
 
 func extractExcerpt(path string) (firstUser, userText, assistantText string) {

@@ -10,6 +10,7 @@ import (
 
 	pkgconfig "github.com/yurifrl/cly/pkg/config"
 	"github.com/yurifrl/cly/pkg/session"
+	"github.com/yurifrl/cly/pkg/sessionstore"
 )
 
 const defaultProviderFallback = "omp"
@@ -42,11 +43,11 @@ func detectProviderByID(id string) string {
 		return ""
 	}
 	// omp: ~/.omp/agent/sessions/<project>/*<id>.jsonl
-	if matches, _ := filepath.Glob(filepath.Join(home, ".omp", "agent", "sessions", "*", "*"+id+".jsonl")); len(matches) > 0 {
+	if sessionstore.FindFile(sessionstore.OmpDir(home), id) != "" {
 		return "omp"
 	}
 	// pi: ~/.pi/agent/sessions/<project>/*<id>.jsonl
-	if matches, _ := filepath.Glob(filepath.Join(home, ".pi", "agent", "sessions", "*", "*"+id+".jsonl")); len(matches) > 0 {
+	if sessionstore.FindFile(sessionstore.PiDir(home), id) != "" {
 		return "pi"
 	}
 	// claude: ~/.claude/projects/<project>/<id>.jsonl

@@ -79,7 +79,6 @@ func editCmd() *cobra.Command {
 			}
 
 			return jsonOut(cmd, entry)
-			return nil
 		},
 	}
 }
