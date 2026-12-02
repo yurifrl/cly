@@ -15,7 +15,7 @@ func newTestRoot() *cobra.Command {
 func TestRegister_NewSubcommands(t *testing.T) {
 	root := newTestRoot()
 
-	for _, name := range []string{"sync", "start", "add", "logs", "status", "stop"} {
+	for _, name := range []string{"sync", "start", "add", "logs", "status", "stop", "tree"} {
 		cmd, _, err := root.Find([]string{"agents", name})
 		if err != nil {
 			t.Fatalf("find agents %s: %v", name, err)

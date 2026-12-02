@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	agentstree "github.com/yurifrl/cly/modules/agents-tree"
 )
 
 var (
@@ -89,6 +90,7 @@ func Register(parent *cobra.Command) {
 			RunE:  runStop,
 		},
 		internalDaemonCmd,
+		agentstree.NewCmd(),
 	)
 
 	parent.AddCommand(cmd)
