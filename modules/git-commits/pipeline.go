@@ -299,27 +299,34 @@ execute:
 
 	// Print results
 	fmt.Println()
-	successCount := 0
+	successCount, failedCount := 0, 0
 	for _, r := range results {
-		if r.Skipped {
+		if r.Failed {
+			failedCount++
 			fmt.Printf("%s %s (%d files): %v\n",
-				style.RedStyle.Render("✗ SKIP"),
+				style.RedStyle.Render("✗ FAIL"),
 				r.Title,
 				r.Files,
 				r.Err)
-		} else {
-			fmt.Printf("%s %s (%d files, %s)\n",
-				style.GreenStyle.Render("✓ "+r.SHA),
-				r.Title,
-				r.Files,
-				humanSize(r.Size))
-			successCount++
+			continue
 		}
+		fmt.Printf("%s %s (%d files, %s)\n",
+			style.GreenStyle.Render("✓ "+r.SHA),
+			r.Title,
+			r.Files,
+			humanSize(r.Size))
+		successCount++
 	}
-	fmt.Printf("\n%s\n", style.GreenStyle.Render(fmt.Sprintf("Done! Created %d/%d commits.", successCount, len(results))))
+	if failedCount > 0 {
+		fmt.Printf("\n%s\n", style.YellowStyle.Render(fmt.Sprintf(
+			"Done! Created %d/%d commits; %d failed — their changes are left unstaged in the working tree.",
+			successCount, len(results), failedCount)))
+	} else {
+		fmt.Printf("\n%s\n", style.GreenStyle.Render(fmt.Sprintf("Done! Created %d/%d commits.", successCount, len(results))))
+	}
 
-	// Push if requested
-	if opts.Push {
+	// Push if requested — only a fully successful run is worth pushing.
+	if opts.Push && failedCount == 0 {
 		branch, err := gitOutput("rev-parse", "--abbrev-ref", "HEAD")
 		if err != nil {
 			return fmt.Errorf("failed to get current branch: %w", err)

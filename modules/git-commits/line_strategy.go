@@ -325,22 +325,12 @@ func findHunk(fc *FileChange, id string) *Hunk {
 }
 
 // ExecuteLine executes the plan using patch-based staging for hunk-level precision.
+//
+// Best effort, like Execute: a failing group is reported and its staging
+// discarded without touching the commits that already succeeded.
 func ExecuteLine(plan *CommitPlan, cs *Changeset, noVerify bool) ([]CommitResult, error) {
 	if _, err := gitExec("rev-parse", "HEAD"); err != nil {
 		return nil, fmt.Errorf("no initial commit found — create one first")
-	}
-
-	originalHead, err := gitOutput("rev-parse", "HEAD")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get HEAD: %w", err)
-	}
-
-	savedDiff, err := gitRawOutput("-c", "diff.submodule=short", "diff", "--cached", "--binary")
-	if err != nil {
-		return nil, fmt.Errorf("failed to save diff: %w", err)
-	}
-	if savedDiff != "" && !strings.HasSuffix(savedDiff, "\n") {
-		savedDiff += "\n"
 	}
 
 	// Build file lookup for constructing patches
@@ -349,21 +339,27 @@ func ExecuteLine(plan *CommitPlan, cs *Changeset, noVerify bool) ([]CommitResult
 		byPath[cs.Files[i].Path] = &cs.Files[i]
 	}
 
+	// Start from a clean index so each group stages only its own hunks.
 	if _, err := gitExec("reset"); err != nil {
 		return nil, fmt.Errorf("git reset failed: %w", err)
 	}
 
-	var results []CommitResult
+	results := make([]CommitResult, 0, len(plan.Groups))
+	failed := 0
 
-	for i, group := range plan.Groups {
-		err := executeLineGroup(group, byPath, noVerify)
-		if err != nil {
-			rollbackErr := rollback(originalHead, savedDiff)
-			if rollbackErr != nil {
-				return results, fmt.Errorf("commit %d failed: %w\nROLLBACK ALSO FAILED: %v\nManual recovery: git reset --soft %s",
-					i+1, err, rollbackErr, originalHead)
-			}
-			return results, fmt.Errorf("commit %d failed (rolled back): %w", i+1, err)
+	for _, group := range plan.Groups {
+		if err := executeLineGroup(group, byPath, noVerify); err != nil {
+			// Discard this group's partial staging; its changes remain in the
+			// working tree.
+			gitExec("reset") //nolint:errcheck
+			results = append(results, CommitResult{
+				Title:  group.Title,
+				Files:  len(group.Files),
+				Failed: true,
+				Err:    err,
+			})
+			failed++
+			continue
 		}
 
 		sha, _ := gitOutput("rev-parse", "--short", "HEAD")
@@ -372,6 +368,10 @@ func ExecuteLine(plan *CommitPlan, cs *Changeset, noVerify bool) ([]CommitResult
 			SHA:   sha,
 			Files: len(group.Files),
 		})
+	}
+
+	if failed > 0 {
+		return results, fmt.Errorf("%d of %d commits failed", failed, len(plan.Groups))
 	}
 
 	return results, nil

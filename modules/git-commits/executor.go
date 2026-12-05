@@ -2,66 +2,54 @@ package gitcommits
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 )
 
 // CommitResult represents the result of executing a single commit group.
 type CommitResult struct {
-	Title   string
-	SHA     string
-	Files   int
-	Size    int64 // On-disk size of the group's files in bytes
-	Skipped bool
-	Err     error
+	Title  string
+	SHA    string
+	Files  int
+	Size   int64 // On-disk size of the group's files in bytes
+	Failed bool
+	Err    error
 }
 
 // Execute creates git commits according to the plan.
 //
-// Atomicity: if any group fails, all commits made by this Execute call are
-// rolled back and the original staged diff is restored. The caller sees the
-// repo exactly as it was before Execute ran.
+// Best effort: groups are independent. A group that fails is reported and its
+// staging discarded; the remaining groups still run, so one bad group never
+// costs the good commits around it. Failed groups' changes stay in the working
+// tree (unstaged) for a follow-up run.
 func Execute(plan *CommitPlan, noVerify bool) ([]CommitResult, error) {
-	// Precondition: at least one existing commit. Capture HEAD for rollback.
-	originalHead, err := gitOutput("rev-parse", "HEAD")
-	if err != nil {
+	// Precondition: at least one existing commit.
+	if _, err := gitOutput("rev-parse", "HEAD"); err != nil {
 		return nil, fmt.Errorf("no initial commit found — create one first")
 	}
 
-	// Save the full staged diff for recovery (--binary for binary files like .gif)
-	savedDiff, err := gitRawOutput("-c", "diff.submodule=short", "diff", "--cached", "--binary")
-	if err != nil {
-		return nil, fmt.Errorf("failed to save diff: %w", err)
-	}
-	// Ensure diff ends with newline (prevents corrupt patch on rollback)
-	if savedDiff != "" && !strings.HasSuffix(savedDiff, "\n") {
-		savedDiff += "\n"
-	}
-
-	// Unstage everything (working tree preserved)
+	// Start from a clean index: each group stages only its own files, so no
+	// group can inherit another's leftovers. Working tree is preserved.
 	if _, err := gitExec("reset"); err != nil {
 		return nil, fmt.Errorf("git reset failed: %w", err)
 	}
 
-	var results []CommitResult
+	results := make([]CommitResult, 0, len(plan.Groups))
+	failed := 0
 
-	for i, group := range plan.Groups {
+	for _, group := range plan.Groups {
 		if err := executeGroup(group, noVerify); err != nil {
-			// Unstage anything partially staged for this group.
+			// Discard this group's partial staging; its changes remain in the
+			// working tree.
 			gitExec("reset") //nolint:errcheck
 			results = append(results, CommitResult{
-				Title:   group.Title,
-				Files:   len(group.Files),
-				Skipped: true,
-				Err:     fmt.Errorf("commit %d failed: %w", i+1, err),
+				Title:  group.Title,
+				Files:  len(group.Files),
+				Failed: true,
+				Err:    err,
 			})
-			// Roll back: restore HEAD and original staged diff.
-			if rbErr := rollback(originalHead, savedDiff); rbErr != nil {
-				return results, fmt.Errorf("commit %d (%s) failed: %w; rollback also failed: %v",
-					i+1, group.Title, err, rbErr)
-			}
-			return results, fmt.Errorf("commit %d (%s) failed: %w (rolled back)", i+1, group.Title, err)
+			failed++
+			continue
 		}
 
 		sha, _ := gitOutput("rev-parse", "--short", "HEAD")
@@ -71,6 +59,10 @@ func Execute(plan *CommitPlan, noVerify bool) ([]CommitResult, error) {
 			Files: len(group.Files),
 			Size:  groupSize(group),
 		})
+	}
+
+	if failed > 0 {
+		return results, fmt.Errorf("%d of %d commits failed", failed, len(plan.Groups))
 	}
 
 	return results, nil
@@ -111,44 +103,6 @@ func executeGroup(group CommitGroup, noVerify bool) error {
 
 	if out, err := gitExec(args...); err != nil {
 		return fmt.Errorf("git commit failed: %s: %w", strings.TrimSpace(out), err)
-	}
-
-	return nil
-}
-
-func rollback(originalHead, savedDiff string) error {
-	// Step 1: move HEAD back
-	if _, err := gitExec("reset", "--soft", originalHead); err != nil {
-		return fmt.Errorf("reset --soft failed: %w", err)
-	}
-
-	// Step 2: unstage everything
-	if _, err := gitExec("reset"); err != nil {
-		return fmt.Errorf("reset failed: %w", err)
-	}
-
-	// Step 3: re-apply the original staged changes
-	if savedDiff == "" {
-		return nil
-	}
-
-	// Write diff to temp file and apply
-	tmpFile, err := os.CreateTemp("", "git-commits-rollback-*.patch")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	defer os.Remove(tmpFile.Name())
-
-	if _, err := tmpFile.WriteString(savedDiff); err != nil {
-		tmpFile.Close()
-		return fmt.Errorf("write patch: %w", err)
-	}
-	tmpFile.Close()
-
-	cmd := exec.Command("git", "apply", "--cached", tmpFile.Name())
-	cmd.Dir = repoRoot()
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("apply --cached failed: %s: %w", out, err)
 	}
 
 	return nil

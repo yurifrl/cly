@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -94,8 +95,9 @@ func TestE2E_ExecuteCommits(t *testing.T) {
 	assert.Equal(t, 3, lines, "should have 3 commits")
 }
 
-// TestE2E_ExecuteRollback tests that rollback works on failure.
-func TestE2E_ExecuteRollback(t *testing.T) {
+// TestE2E_ExecuteBestEffort verifies a failing group does not sink the others:
+// every group runs, successes are committed, and the failure is reported.
+func TestE2E_ExecuteBestEffort(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping e2e test in short mode")
 	}
@@ -115,53 +117,53 @@ func TestE2E_ExecuteRollback(t *testing.T) {
 		require.NoError(t, err, "git %v failed: %s", args, out)
 	}
 
-	// Init repo
 	runGit("init")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# test\n"), 0644))
 	runGit("add", ".")
 	runGit("commit", "-m", "initial")
 
-	// Stage a real file
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "real.go"), []byte("package main\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "one.go"), []byte("package main\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "two.go"), []byte("package main\n"), 0644))
 	runGit("add", ".")
 
 	oldDir, _ := os.Getwd()
 	require.NoError(t, os.Chdir(dir))
 	defer os.Chdir(oldDir)
 
-	// Record HEAD before
-	cmd := exec.Command("git", "rev-parse", "HEAD")
-	cmd.Dir = dir
-	headBefore, err := cmd.Output()
-	require.NoError(t, err)
-
-	// Plan with a non-existent file that will cause failure
 	plan := &CommitPlan{
 		Groups: []CommitGroup{
-			{
-				Title: "good: first commit",
-				Files: []CommitFile{
-					{Path: "real.go", Status: StatusAdded},
-				},
-			},
-			{
-				Title: "bad: will fail",
-				Files: []CommitFile{
-					{Path: "nonexistent.go", Status: StatusAdded}, // This file doesn't exist
-				},
-			},
+			{Title: "good: first", Files: []CommitFile{{Path: "one.go", Status: StatusAdded}}},
+			{Title: "bad: missing file", Files: []CommitFile{{Path: "nonexistent.go", Status: StatusAdded}}},
+			{Title: "good: second", Files: []CommitFile{{Path: "two.go", Status: StatusAdded}}},
 		},
 	}
 
-	_, err = Execute(plan, true)
-	assert.Error(t, err, "should fail on nonexistent file")
+	results, err := Execute(plan, true)
+	require.Error(t, err, "the failed group must be reported")
+	assert.Contains(t, err.Error(), "1 of 3 commits failed")
+	require.Len(t, results, 3, "every group must yield a result")
 
-	// HEAD should be restored
-	cmd = exec.Command("git", "rev-parse", "HEAD")
+	assert.False(t, results[0].Failed)
+	assert.NotEmpty(t, results[0].SHA)
+	assert.True(t, results[1].Failed)
+	assert.Error(t, results[1].Err)
+	assert.False(t, results[2].Failed, "a failure must not stop later groups")
+	assert.NotEmpty(t, results[2].SHA)
+
+	// initial + 2 successful commits
+	cmd := exec.Command("git", "log", "--format=%s")
 	cmd.Dir = dir
-	headAfter, err := cmd.Output()
+	out, err := cmd.Output()
 	require.NoError(t, err)
-	assert.Equal(t, string(headBefore), string(headAfter), "HEAD should be restored after rollback")
+	assert.Equal(t, []string{"good: second", "good: first", "initial"},
+		splitLines(strings.TrimSpace(string(out))))
+
+	// no half-staged group left behind
+	cmd = exec.Command("git", "status", "--porcelain")
+	cmd.Dir = dir
+	out, err = cmd.Output()
+	require.NoError(t, err)
+	assert.Empty(t, strings.TrimSpace(string(out)), "no staging left behind")
 }
 
 func splitLines(s string) []string {
