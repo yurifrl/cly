@@ -1,6 +1,7 @@
 package gitcommits
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -352,13 +353,17 @@ func ExecuteLine(plan *CommitPlan, cs *Changeset, noVerify bool) ([]CommitResult
 			// Discard this group's partial staging; its changes remain in the
 			// working tree.
 			gitExec("reset") //nolint:errcheck
+			skipped := errors.Is(err, errNothingToCommit)
+			if !skipped {
+				failed++
+			}
 			results = append(results, CommitResult{
-				Title:  group.Title,
-				Files:  len(group.Files),
-				Failed: true,
-				Err:    err,
+				Title:   group.Title,
+				Files:   len(group.Files),
+				Skipped: skipped,
+				Failed:  !skipped,
+				Err:     err,
 			})
-			failed++
 			continue
 		}
 
@@ -381,13 +386,13 @@ func executeLineGroup(group CommitGroup, byPath map[string]*FileChange, noVerify
 	for _, f := range group.Files {
 		switch {
 		case f.Status == StatusDeleted:
-			if out, err := gitExec("rm", "--cached", "--", f.Path); err != nil {
+			if out, err := gitExec("rm", "--cached", "--ignore-unmatch", "--", f.Path); err != nil {
 				return fmt.Errorf("git rm %q: %s: %w", f.Path, strings.TrimSpace(out), err)
 			}
 
 		case f.Status == StatusRenamed && f.WholeFile:
 			if f.OldPath != "" {
-				if out, err := gitExec("rm", "--cached", "--", f.OldPath); err != nil {
+				if out, err := gitExec("rm", "--cached", "--ignore-unmatch", "--", f.OldPath); err != nil {
 					return fmt.Errorf("git rm %q: %s: %w", f.OldPath, strings.TrimSpace(out), err)
 				}
 			}
@@ -417,6 +422,12 @@ func executeLineGroup(group CommitGroup, byPath map[string]*FileChange, noVerify
 				return fmt.Errorf("apply patch for %q hunks %v: %w", f.Path, f.HunkIDs, err)
 			}
 		}
+	}
+
+	// Nothing staged means the group's intent is already satisfied by an earlier
+	// group. Skip it instead of failing a commit that git cannot make.
+	if indexIsClean() {
+		return errNothingToCommit
 	}
 
 	// Commit

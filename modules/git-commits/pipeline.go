@@ -299,7 +299,7 @@ execute:
 
 	// Print results
 	fmt.Println()
-	successCount, failedCount := 0, 0
+	successCount, skippedCount, failedCount := 0, 0, 0
 	for _, r := range results {
 		if r.Failed {
 			failedCount++
@@ -310,6 +310,14 @@ execute:
 				r.Err)
 			continue
 		}
+		if r.Skipped {
+			skippedCount++
+			fmt.Printf("%s %s (%d files): already applied by an earlier commit\n",
+				style.SubtleStyle.Render("⏭ SKIP"),
+				r.Title,
+				r.Files)
+			continue
+		}
 		fmt.Printf("%s %s (%d files, %s)\n",
 			style.GreenStyle.Render("✓ "+r.SHA),
 			r.Title,
@@ -317,11 +325,16 @@ execute:
 			humanSize(r.Size))
 		successCount++
 	}
-	if failedCount > 0 {
+	switch {
+	case failedCount > 0:
 		fmt.Printf("\n%s\n", style.YellowStyle.Render(fmt.Sprintf(
-			"Done! Created %d/%d commits; %d failed — their changes are left unstaged in the working tree.",
-			successCount, len(results), failedCount)))
-	} else {
+			"Done! Created %d/%d commits; %d failed, %d skipped — failed groups' changes are left unstaged in the working tree.",
+			successCount, len(results), failedCount, skippedCount)))
+	case skippedCount > 0:
+		fmt.Printf("\n%s\n", style.GreenStyle.Render(fmt.Sprintf(
+			"Done! Created %d/%d commits; %d skipped (already applied by an earlier commit).",
+			successCount, len(results), skippedCount)))
+	default:
 		fmt.Printf("\n%s\n", style.GreenStyle.Render(fmt.Sprintf("Done! Created %d/%d commits.", successCount, len(results))))
 	}
 

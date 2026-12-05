@@ -183,3 +183,78 @@ func splitLines(s string) []string {
 	}
 	return lines
 }
+
+// TestE2E_ExecuteDirectoryToSymlink reproduces the split where one group turns
+// a tracked directory into a symlink and a later group deletes a file inside
+// that directory. The deletion is already applied by the earlier group, so it
+// must be skipped instead of failing the run.
+func TestE2E_ExecuteDirectoryToSymlink(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping e2e test in short mode")
+	}
+
+	dir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@test.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@test.com",
+		)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v failed: %s", args, out)
+	}
+
+	runGit("init")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "d"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "d", "SKILL.md"), []byte("skill\n"), 0644))
+	runGit("add", ".")
+	runGit("commit", "-m", "initial")
+
+	// Worktree: directory d becomes a symlink, plus an unrelated new file.
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, "d")))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "real"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "real", "SKILL.md"), []byte("skill\n"), 0644))
+	require.NoError(t, os.Symlink("real", filepath.Join(dir, "d")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "other.txt"), []byte("x\n"), 0644))
+
+	// Execute resolves the repo from the process cwd.
+	oldDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(dir))
+	defer os.Chdir(oldDir)
+
+	plan := &CommitPlan{
+		Groups: []CommitGroup{
+			{Title: "replace dir with symlink", Files: []CommitFile{
+				{Path: "d", Status: StatusAdded},
+			}},
+			{Title: "delete child already gone", Files: []CommitFile{
+				{Path: "d/SKILL.md", Status: StatusDeleted},
+			}},
+			{Title: "add other file", Files: []CommitFile{
+				{Path: "other.txt", Status: StatusAdded},
+			}},
+		},
+	}
+
+	results, err := Execute(plan, true)
+	require.NoError(t, err, "a no-op group is not a failure")
+	require.Len(t, results, 3)
+	assert.False(t, results[1].Failed)
+	assert.True(t, results[1].Skipped, "child deletion already applied should be skipped")
+	assert.Empty(t, results[0].SHA == "", "first group should commit")
+
+	cmd := exec.Command("git", "log", "--format=%s")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"add other file", "replace dir with symlink", "initial"},
+		splitLines(strings.TrimSpace(string(out))))
+
+	cmd = exec.Command("git", "diff", "--cached", "--quiet")
+	cmd.Dir = dir
+	require.NoError(t, cmd.Run(), "no staging left behind")
+}

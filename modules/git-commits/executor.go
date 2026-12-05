@@ -1,6 +1,7 @@
 package gitcommits
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -8,13 +9,20 @@ import (
 
 // CommitResult represents the result of executing a single commit group.
 type CommitResult struct {
-	Title  string
-	SHA    string
-	Files  int
-	Size   int64 // On-disk size of the group's files in bytes
-	Failed bool
-	Err    error
+	Title   string
+	SHA     string
+	Files   int
+	Size    int64 // On-disk size of the group's files in bytes
+	Skipped bool  // group was already applied by an earlier group; nothing to stage
+	Failed  bool
+	Err     error
 }
+
+// errNothingToCommit marks a group whose files are already in their target
+// state, so staging produces no index change. That is a no-op, not a failure:
+// e.g. a group deleting a child path that an earlier group's directory→symlink
+// replacement already removed from the index.
+var errNothingToCommit = errors.New("nothing to commit")
 
 // Execute creates git commits according to the plan.
 //
@@ -42,13 +50,17 @@ func Execute(plan *CommitPlan, noVerify bool) ([]CommitResult, error) {
 			// Discard this group's partial staging; its changes remain in the
 			// working tree.
 			gitExec("reset") //nolint:errcheck
+			skipped := errors.Is(err, errNothingToCommit)
+			if !skipped {
+				failed++
+			}
 			results = append(results, CommitResult{
-				Title:  group.Title,
-				Files:  len(group.Files),
-				Failed: true,
-				Err:    err,
+				Title:   group.Title,
+				Files:   len(group.Files),
+				Skipped: skipped,
+				Failed:  !skipped,
+				Err:     err,
 			})
-			failed++
 			continue
 		}
 
@@ -77,12 +89,14 @@ func executeGroup(group CommitGroup, noVerify bool) error {
 				return fmt.Errorf("git add %q: %s: %w", f.Path, strings.TrimSpace(out), err)
 			}
 		case StatusDeleted:
-			if out, err := gitExec("rm", "--cached", "--", f.Path); err != nil {
+			// --ignore-unmatch: the path may already be gone from the index
+			// because an earlier group replaced its parent with a symlink.
+			if out, err := gitExec("rm", "--cached", "--ignore-unmatch", "--", f.Path); err != nil {
 				return fmt.Errorf("git rm %q: %s: %w", f.Path, strings.TrimSpace(out), err)
 			}
 		case StatusRenamed:
 			if f.OldPath != "" {
-				if out, err := gitExec("rm", "--cached", "--", f.OldPath); err != nil {
+				if out, err := gitExec("rm", "--cached", "--ignore-unmatch", "--", f.OldPath); err != nil {
 					return fmt.Errorf("git rm %q: %s: %w", f.OldPath, strings.TrimSpace(out), err)
 				}
 			}
@@ -90,6 +104,12 @@ func executeGroup(group CommitGroup, noVerify bool) error {
 				return fmt.Errorf("git add %q: %s: %w", f.Path, strings.TrimSpace(out), err)
 			}
 		}
+	}
+
+	// Nothing staged means the group's intent is already satisfied by an earlier
+	// group. Skip it instead of failing a commit that git cannot make.
+	if indexIsClean() {
+		return errNothingToCommit
 	}
 
 	// Build commit command
@@ -106,6 +126,12 @@ func executeGroup(group CommitGroup, noVerify bool) error {
 	}
 
 	return nil
+}
+
+// indexIsClean reports whether nothing is staged for commit.
+func indexIsClean() bool {
+	_, err := gitExec("diff", "--cached", "--quiet")
+	return err == nil
 }
 
 // gitOutput runs a git command from the repo root and returns trimmed stdout only.
