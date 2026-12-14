@@ -135,7 +135,7 @@ func Register(parent *cobra.Command) {
 drops below a configured threshold or pressure state becomes warn/critical.
 
 Designed to be launched at login by process-compose. Add a process to
-~/.config/process-compose/process-compose.yaml:
+~/.config/process-compose/mac.yaml:
   memwatch:
     command: "cly memwatch run"
     availability: { restart: always }`,

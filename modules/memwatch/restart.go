@@ -13,7 +13,7 @@ import (
 
 // Restart finds any running `cly memwatch run` process and sends it SIGTERM.
 // It relies on the supervisor (process-compose, see
-// ~/.config/process-compose/process-compose.yaml) to respawn it with the
+// ~/.config/process-compose/mac.yaml) to respawn it with the
 // freshly installed binary.
 //
 // Returns nil when there's nothing to kill — this is a non-error state so
