@@ -56,6 +56,30 @@ func TestListWorkdirFolders(t *testing.T) {
 	assert.Equal(t, []string{"loose.txt"}, loose)
 }
 
+func TestPlanSources(t *testing.T) {
+	full := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(full, "s1"), 0o755))
+	empty := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "nope")
+
+	// multi-source: missing and empty sources are skipped, the rest planned
+	plans, skipped, err := planSources([]syncSource{{dir: full, prefix: "a"}, {dir: empty, prefix: "b"}, {dir: missing, prefix: "c"}})
+	require.NoError(t, err)
+	require.Len(t, plans, 1)
+	assert.Equal(t, "a", plans[0].src.prefix)
+	assert.Equal(t, []string{empty + " (no folders)", missing + " (does not exist)"}, skipped)
+
+	// multi-source with nothing to sync fails
+	_, _, err = planSources([]syncSource{{dir: empty}, {dir: missing}})
+	assert.ErrorContains(t, err, "no folders found in any source")
+
+	// a single source stays strict
+	_, _, err = planSources([]syncSource{{dir: empty}})
+	assert.ErrorContains(t, err, "no folders found under")
+	_, _, err = planSources([]syncSource{{dir: missing}})
+	assert.ErrorContains(t, err, "failed to read")
+}
+
 func TestResolveSyncTarget_NoArgs(t *testing.T) {
 	// no target falls through to the classic workdir backup without error,
 	// whatever the user's live config says

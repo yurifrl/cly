@@ -324,19 +324,16 @@ func runGsync(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("GCS bucket not configured. Set it in your config.yaml :\n\nmodules:\n  backup:\n    gcs_bucket: your-bucket-name")
 	}
 
-	// Plan every source up front so one bad path fails before any upload.
-	var plans []sourcePlan
+	plans, skipped, err := planSources(sources)
+	if err != nil {
+		return err
+	}
+	for _, s := range skipped {
+		fmt.Println(style.YellowStyle.Render("⚠️  Skipping " + s))
+	}
 	folderCount := 0
-	for _, src := range sources {
-		folders, loose, err := listWorkdirFolders(src.dir)
-		if err != nil {
-			return err
-		}
-		if len(folders) == 0 {
-			return fmt.Errorf("no folders found under %s", src.dir)
-		}
-		plans = append(plans, sourcePlan{src: src, folders: folders, loose: loose})
-		folderCount += len(folders)
+	for _, p := range plans {
+		folderCount += len(p.folders)
 	}
 	if gsyncJobs < 1 {
 		gsyncJobs = 1
@@ -392,6 +389,40 @@ func runGsync(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
+}
+
+// planSources lists every source up front, before any upload. A single
+// source must exist and have folders. In a multi-source target a source that
+// is missing or empty is skipped (reported in `skipped`): one machine may not
+// use every tool a target backs up, e.g. no pi sessions on a laptop. The run
+// fails only when no source has anything to sync.
+func planSources(sources []syncSource) (plans []sourcePlan, skipped []string, err error) {
+	for _, src := range sources {
+		folders, loose, lerr := listWorkdirFolders(src.dir)
+		if len(sources) == 1 {
+			if lerr != nil {
+				return nil, nil, lerr
+			}
+			if len(folders) == 0 {
+				return nil, nil, fmt.Errorf("no folders found under %s", src.dir)
+			}
+		}
+		switch {
+		case errors.Is(lerr, fs.ErrNotExist):
+			skipped = append(skipped, src.dir+" (does not exist)")
+			continue
+		case lerr != nil:
+			return nil, nil, lerr
+		case len(folders) == 0:
+			skipped = append(skipped, src.dir+" (no folders)")
+			continue
+		}
+		plans = append(plans, sourcePlan{src: src, folders: folders, loose: loose})
+	}
+	if len(plans) == 0 {
+		return nil, skipped, fmt.Errorf("no folders found in any source: %s", strings.Join(skipped, ", "))
+	}
+	return plans, skipped, nil
 }
 
 func listWorkdirFolders(workdir string) (folders []string, looseFiles []string, err error) {
