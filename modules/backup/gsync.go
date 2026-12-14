@@ -339,8 +339,16 @@ func runGsync(cmd *cobra.Command, args []string) error {
 		gsyncJobs = 1
 	}
 
+	// Full TUI on a terminal; headless (scheduled/piped) runs without a renderer
+	// or input, quits as soon as the sync finishes, and reports via exit code.
+	headless := !isatty.IsTerminal(os.Stdout.Fd())
+
 	ctx := context.Background()
 	if !hasADC() {
+		// No one is there to finish a browser login in a scheduled run.
+		if headless {
+			return fmt.Errorf("no application-default credentials: run `gcloud auth application-default login` once in a terminal")
+		}
 		fmt.Println(style.YellowStyle.Render("⚠️  No application-default credentials found. Launching login..."))
 		if err := adcLogin(); err != nil {
 			return fmt.Errorf("application-default login failed: %w", err)
@@ -354,9 +362,6 @@ func runGsync(cmd *cobra.Command, args []string) error {
 
 	account := adcAccount()
 
-	// Full TUI on a terminal; headless (scheduled/piped) runs without a renderer
-	// or input, quits as soon as the sync finishes, and reports via exit code.
-	headless := !isatty.IsTerminal(os.Stdout.Fd())
 	mode := "interactive"
 	if headless {
 		mode = "headless"
