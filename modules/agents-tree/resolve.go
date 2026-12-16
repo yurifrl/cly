@@ -89,16 +89,21 @@ func sameStart(procStart string, start time.Time) bool {
 // session changes); else the session file or id omp was started with
 // (--restore, --resume, --session). Tern installs omp as
 // .../omp/versions/<version>, so the executable name is not always "omp";
-// its background worker daemon is not an agent.
+// its background worker daemon is not an agent. The npm package is a script
+// bun runs (`bun .../bin/omp --resume f`), so a bun process is omp when its
+// script is.
 type ompResolver struct{}
 
 func (ompResolver) kind() string { return KindOmp }
 
 func (ompResolver) matchExe(exe string) bool {
-	return base(exe) == "omp" || strings.Contains(exe, "/omp/versions/")
+	return base(exe) == "omp" || base(exe) == "bun" || strings.Contains(exe, "/omp/versions/")
 }
 
 func (ompResolver) resolve(c candidate) (info, bool) {
+	if base(c.proc.exe) == "bun" && (len(c.proc.args) == 0 || base(c.proc.args[0]) != "omp") {
+		return info{}, false
+	}
 	for _, a := range c.proc.args {
 		if a == "__omp_worker_daemon" {
 			return info{}, false

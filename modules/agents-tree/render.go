@@ -21,7 +21,7 @@ var (
 	}
 )
 
-// render draws the tree like the Tern sidebar: one root per session, one
+// render draws the tree like the multiplexer's sidebar: one root per session, one
 // line per tab, and the tab's agents nested under it.
 func render(t Tree) string {
 	var parts []string
@@ -39,13 +39,21 @@ func render(t Tree) string {
 		parts = append(parts, root.String())
 	}
 	if len(t.Unanchored) > 0 {
-		root := newTree(sessionStyle.Render("outside Tern"))
+		root := newTree(sessionStyle.Render("outside " + muxTitle(t.Mux)))
 		for _, a := range t.Unanchored {
 			root.Child(agentLine(a) + " " + dimStyle.Render(fmt.Sprintf("pid %d", a.PID)))
 		}
 		parts = append(parts, root.String())
 	}
 	return strings.Join(parts, "\n")
+}
+
+// muxTitle is the multiplexer's name as its app writes it ("Tern", "Rex").
+func muxTitle(mux string) string {
+	if mux == "" {
+		return ""
+	}
+	return strings.ToUpper(mux[:1]) + mux[1:]
 }
 
 func newTree(label string) *tree.Tree {

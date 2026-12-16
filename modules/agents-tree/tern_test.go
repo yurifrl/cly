@@ -91,7 +91,7 @@ func TestEmptyListsAreNotNull(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(tree)
-	if got := string(data); got != `{"sessions":[],"unanchored":[]}` {
+	if got := string(data); got != `{"mux":"tern","sessions":[],"unanchored":[]}` {
 		t.Fatalf("json = %s", got)
 	}
 

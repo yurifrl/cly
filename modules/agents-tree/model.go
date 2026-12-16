@@ -1,4 +1,5 @@
-// Package agentstree lists every Tern session with its tabs and blocks, and
+// Package agentstree lists every session of the terminal multiplexer in use
+// (Tern or Rex) with its tabs and blocks, and
 // under each block the coding-agent processes (claude, omp, pi) running in
 // it, with their session ids and names. It backs `cly agents tree`.
 package agentstree
@@ -10,16 +11,27 @@ const (
 	KindPi     = "pi"
 )
 
-// Tree is the whole listing: Tern sessions in sidebar order, plus agents
-// whose process could not be anchored to any Tern block.
+// Multiplexers the scan can read.
+const (
+	MuxTern = "tern"
+	MuxRex  = "rex"
+)
+
+// Tree is the whole listing: the multiplexer's sessions in sidebar order,
+// plus agents whose process could not be anchored to any of its blocks.
+//
+// Tern ids are numbers (ID); Rex ids are strings such as "block:01a2..."
+// (Ref, with ID left 0).
 type Tree struct {
+	Mux        string    `json:"mux"`
 	Sessions   []Session `json:"sessions"`
 	Unanchored []Agent   `json:"unanchored"`
 }
 
-// Session is one Tern session (a sidebar group such as "WIP").
+// Session is one session (a sidebar group such as "WIP").
 type Session struct {
 	ID     int64  `json:"id"`
+	Ref    string `json:"ref,omitempty"`
 	Name   string `json:"name"`
 	Window string `json:"window"` // Tern window key; "" is the first window
 	Shown  bool   `json:"shown"`
@@ -30,6 +42,7 @@ type Session struct {
 // Title is what the sidebar shows: Name, else the focused block's title.
 type Tab struct {
 	ID     int64   `json:"id"`
+	Ref    string  `json:"ref,omitempty"`
 	Number int     `json:"number"`
 	Name   string  `json:"name"`
 	Title  string  `json:"title"`
@@ -39,10 +52,12 @@ type Tab struct {
 // Block is one pane of a tab.
 type Block struct {
 	ID     int64   `json:"id"`
+	Ref    string  `json:"ref,omitempty"`
 	Title  string  `json:"title"`
 	CWD    string  `json:"cwd"`
 	Agents []Agent `json:"agents"`
 
+	key         string // value of the multiplexer's pane variable in the block's processes
 	focused     bool
 	sessionFile string // session file Tern reports for the pane (omp sets it)
 }

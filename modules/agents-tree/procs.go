@@ -11,13 +11,13 @@ import (
 )
 
 // proc is one process. pid, ppid and exe come from the ps snapshot; args,
-// pane and start are read from the kernel on first use (see procTable.load),
+// panes and start are read from the kernel on first use (see procTable.load),
 // so only agent candidates and their ancestors are ever read.
 type proc struct {
 	pid, ppid int
 	exe       string   // ps comm: executable path or name
 	args      []string // exact arguments after argv[0]
-	pane      int64    // TERN_PANE from the environment, 0 when absent
+	panes     []string // block variables of the environment (see anchorEnv)
 	start     time.Time
 	loaded    bool
 }
@@ -69,7 +69,7 @@ func (pt *procTable) sorted() []*proc {
 	return out
 }
 
-// load reads p's argv, pane and start time once. A process the kernel will
+// load reads p's argv, panes and start time once. A process the kernel will
 // not describe (another user's, or gone) keeps empty values.
 func (pt *procTable) load(p *proc) *proc {
 	if p.loaded {
@@ -80,7 +80,7 @@ func (pt *procTable) load(p *proc) *proc {
 		if len(info.argv) > 0 {
 			p.args = info.argv[1:]
 		}
-		p.pane, p.start = info.pane, info.start
+		p.panes, p.start = info.panes, info.start
 	}
 	return p
 }
@@ -96,18 +96,20 @@ func (pt *procTable) parent(p *proc) *proc {
 	return nil
 }
 
-// anchor returns the Tern block a process runs in: its own TERN_PANE when
-// that is a known block, else the nearest ancestor's (a program that
-// scrubbed its environment still descends from the block's shell).
-func (pt *procTable) anchor(p *proc, known func(int64) bool) int64 {
+// anchor returns the key of the block a process runs in: its own block
+// variable when that names a known block, else the nearest ancestor's (a
+// program that scrubbed its environment still descends from the block's
+// shell). "" when it runs in no known block.
+func (pt *procTable) anchor(p *proc, known func(string) bool) string {
 	for i := 0; p != nil && i < 64; i++ {
-		pt.load(p)
-		if p.pane != 0 && known(p.pane) {
-			return p.pane
+		for _, key := range pt.load(p).panes {
+			if known(key) {
+				return key
+			}
 		}
 		p = pt.parent(p)
 	}
-	return 0
+	return ""
 }
 
 // launchArgs returns p's own args followed by the args each launcher

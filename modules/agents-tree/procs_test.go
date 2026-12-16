@@ -2,6 +2,7 @@ package agentstree
 
 import (
 	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -25,12 +26,12 @@ func TestParseProcs(t *testing.T) {
 // under "Application Support" stay whole.
 func TestParseProcArgsExactArgv(t *testing.T) {
 	argv := []string{ompExe, "-n", "fix login bug", "--restore", "/Users/u/Library/Application Support/x_1.jsonl"}
-	got, pane := parseProcArgs(procArgs2(ompExe, argv, 42))
-	if !reflect.DeepEqual(got, argv) || pane != 42 {
-		t.Fatalf("argv = %q pane = %d", got, pane)
+	got, panes := parseProcArgs(procArgs2(ompExe, argv, 42, "block:b1"))
+	if !reflect.DeepEqual(got, argv) || !reflect.DeepEqual(panes, []string{"42", "block:b1"}) {
+		t.Fatalf("argv = %q panes = %q", got, panes)
 	}
-	if _, pane := parseProcArgs(procArgs2("/bin/x", []string{"x", "TERN_PANE=5"}, 0)); pane != 0 {
-		t.Fatalf("TERN_PANE in the arguments is not the environment: %d", pane)
+	if _, panes := parseProcArgs(procArgs2("/bin/x", []string{"x", "TERN_PANE=5"}, 0, "")); panes != nil {
+		t.Fatalf("TERN_PANE in the arguments is not the environment: %q", panes)
 	}
 	if got, _ := parseProcArgs([]byte{1, 0}); got != nil {
 		t.Fatalf("short buffer = %q", got)
@@ -42,10 +43,22 @@ func table(rows ...psRow) *procTable {
 	info := map[int]procInfo{}
 	for _, r := range rows {
 		pt.byPID[r.pid] = &proc{pid: r.pid, ppid: r.ppid, exe: r.exe}
-		info[r.pid] = procInfo{argv: r.argv, pane: r.pane}
+		info[r.pid] = procInfo{argv: r.argv, panes: rowPanes(r)}
 	}
 	pt.info = func(pid int) (procInfo, error) { return info[pid], nil }
 	return pt
+}
+
+// rowPanes is the block variables a fixture row's environment holds.
+func rowPanes(r psRow) []string {
+	var panes []string
+	if r.pane != 0 {
+		panes = append(panes, strconv.FormatInt(r.pane, 10))
+	}
+	if r.rex != "" {
+		panes = append(panes, r.rex)
+	}
+	return panes
 }
 
 func TestAnchor(t *testing.T) {
@@ -58,11 +71,13 @@ func TestAnchor(t *testing.T) {
 		psRow{pid: 20, ppid: 1, exe: "tern"},              // tern acp
 		psRow{pid: 21, ppid: 20, exe: "node", pane: 600},  // ACP adapter
 		psRow{pid: 22, ppid: 21, exe: "/u/bin/claude", pane: 600},
+		psRow{pid: 30, ppid: 1, exe: "fish", rex: "block:b1"},
+		psRow{pid: 31, ppid: 30, exe: "claude", pane: 999, rex: "block:b1"}, // stale TERN_PANE inherited
 	)
-	known := func(id int64) bool { return id == 500 || id == 600 }
-	for pid, want := range map[int]int64{12: 500, 13: 500, 14: 0, 22: 600} {
+	known := func(key string) bool { return key == "500" || key == "600" || key == "block:b1" }
+	for pid, want := range map[int]string{12: "500", 13: "500", 14: "", 22: "600", 31: "block:b1"} {
 		if got := pt.anchor(pt.byPID[pid], known); got != want {
-			t.Errorf("anchor(%d) = %d, want %d", pid, got, want)
+			t.Errorf("anchor(%d) = %q, want %q", pid, got, want)
 		}
 	}
 }
@@ -116,6 +131,7 @@ func TestMatchWrapperVsRealBinary(t *testing.T) {
 		{"/u/.local/share/mise/installs/node/latest/bin/node", ""},
 		{ompExe, KindOmp},
 		{"/opt/bin/omp", KindOmp},
+		{"/u/bun/1.4.4/bin/bun", KindOmp}, // narrowed by resolve to bun running the omp script
 		{"pi", KindPi},
 		{"/bin/pip", ""},
 	}
@@ -130,6 +146,14 @@ func TestMatchWrapperVsRealBinary(t *testing.T) {
 		if got != c.kind {
 			t.Errorf("matchExe(%s) = %q, want %q", c.exe, got, c.kind)
 		}
+	}
+	script := &proc{exe: "bun", args: []string{"/u/.omp/plugins/node_modules/.bin/omp", "--resume", "abc"}}
+	if inf, ok := (ompResolver{}).resolve(candidate{proc: script, args: [][]string{script.args}}); !ok || inf.sessionID != "abc" {
+		t.Fatalf("bun running the omp script = %+v %v, want omp session abc", inf, ok)
+	}
+	other := &proc{exe: "bun", args: []string{"server/index.ts"}}
+	if _, ok := (ompResolver{}).resolve(candidate{proc: other, args: [][]string{other.args}}); ok {
+		t.Fatal("bun running another script is not omp")
 	}
 	worker := candidate{proc: &proc{exe: ompExe, args: []string{"__omp_worker_daemon"}}, args: [][]string{{"__omp_worker_daemon"}}}
 	if _, ok := (ompResolver{}).resolve(worker); ok {

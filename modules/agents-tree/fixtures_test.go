@@ -46,12 +46,13 @@ type psRow struct {
 	exe       string   // ps comm
 	argv      []string // exact argv, argv[0] included
 	pane      int64    // TERN_PANE, 0 for none
+	rex       string   // REX_BLOCK, "" for none
 	start     time.Time
 }
 
 // procArgs2 builds a kern.procargs2 buffer. Every environment also holds a
 // secret that must never come out of the scan.
-func procArgs2(exe string, argv []string, pane int64) []byte {
+func procArgs2(exe string, argv []string, pane int64, rex string) []byte {
 	var b bytes.Buffer
 	_ = binary.Write(&b, binary.LittleEndian, int32(len(argv)))
 	b.WriteString(exe)
@@ -63,6 +64,9 @@ func procArgs2(exe string, argv []string, pane int64) []byte {
 	env := []string{"HOME=/h", "SECRET=x", "TOKEN=hunter2"}
 	if pane != 0 {
 		env = append(env, fmt.Sprintf("TERN_PANE=%d", pane))
+	}
+	if rex != "" {
+		env = append(env, "REX_BLOCK="+rex)
 	}
 	for _, kv := range env {
 		b.WriteString(kv)
@@ -98,8 +102,8 @@ func fakeSys(t *testing.T, home, inspect string, rows []psRow) sys {
 			if !ok {
 				return procInfo{}, errors.New("no such process")
 			}
-			argv, pane := parseProcArgs(procArgs2(r.exe, r.argv, r.pane))
-			return procInfo{argv: argv, pane: pane, start: r.start}, nil
+			argv, panes := parseProcArgs(procArgs2(r.exe, r.argv, r.pane, r.rex))
+			return procInfo{argv: argv, panes: panes, start: r.start}, nil
 		},
 	}
 }

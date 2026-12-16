@@ -8,7 +8,7 @@ import (
 	"strconv"
 )
 
-// readProcInfo reads argv and TERN_PANE from /proc (Linux). The start time
+// readProcInfo reads argv and the block variables from /proc (Linux). The start time
 // is left unknown, which turns the claude stale-file check off.
 func readProcInfo(pid int) (procInfo, error) {
 	dir := "/proc/" + strconv.Itoa(pid) + "/"
@@ -22,7 +22,7 @@ func readProcInfo(pid int) (procInfo, error) {
 	}
 	if env, err := os.ReadFile(dir + "environ"); err == nil {
 		for _, kv := range bytes.Split(env, []byte{0}) {
-			info.pane = paneFromEnv(string(kv), info.pane)
+			info.panes = paneFromEnv(string(kv), info.panes)
 		}
 	}
 	return info, nil

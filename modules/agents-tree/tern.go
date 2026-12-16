@@ -3,6 +3,7 @@ package agentstree
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 )
 
 // ternInspect is the subset of `tern inspect --json` the tree needs. It is
@@ -81,7 +82,7 @@ func (in ternInspect) sessions(window string) []Session {
 				}
 				tab.Blocks = append(tab.Blocks, Block{
 					ID: b.ID, Title: title, CWD: b.CWD, Agents: []Agent{},
-					focused: b.Focused, sessionFile: paneFile[b.ID],
+					key: strconv.FormatInt(b.ID, 10), focused: b.Focused, sessionFile: paneFile[b.ID],
 				})
 			}
 			tab.Title = tabTitle(tab)

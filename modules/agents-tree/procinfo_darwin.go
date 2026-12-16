@@ -15,7 +15,7 @@ func readProcInfo(pid int) (procInfo, error) {
 		return procInfo{}, err
 	}
 	var info procInfo
-	info.argv, info.pane = parseProcArgs(buf)
+	info.argv, info.panes = parseProcArgs(buf)
 	if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err == nil {
 		tv := k.Proc.P_starttime
 		info.start = time.Unix(int64(tv.Sec), int64(tv.Usec)*1000)
