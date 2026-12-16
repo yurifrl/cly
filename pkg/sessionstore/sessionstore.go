@@ -62,9 +62,14 @@ type Header struct {
 	CWD string // first cwd recorded (omp, pi, claude)
 }
 
-// headerLines is how many lines ReadHeader looks at; omp puts a title record
-// before the session record, claude a few summary lines before the first cwd.
+// headerLines is how many lines ReadHeader looks at for the session record;
+// omp puts a title record before it.
 const headerLines = 5
+
+// cwdLines is how far ReadHeader looks for a cwd. claude writes mode, owner,
+// title and snapshot records before the first message that carries one, and a
+// resumed session repeats them, so the cwd can sit well past the header.
+const cwdLines = 2000
 
 // ReadHeader reads the session id and cwd from the first lines of a session
 // file. Zero Header when the file is missing or has neither.
@@ -76,8 +81,8 @@ func ReadHeader(path string) Header {
 	defer f.Close()
 	var h Header
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1024*1024), 4*1024*1024)
-	for i := 0; i < headerLines && sc.Scan(); i++ {
+	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
+	for i := 0; i < cwdLines && sc.Scan(); i++ {
 		var rec struct {
 			Type string `json:"type"`
 			ID   string `json:"id"`
@@ -89,10 +94,11 @@ func ReadHeader(path string) Header {
 		if h.CWD == "" {
 			h.CWD = rec.CWD
 		}
-		if h.ID == "" && rec.Type == "session" {
+		if h.ID == "" && i < headerLines && rec.Type == "session" {
 			h.ID = rec.ID
 		}
-		if h.ID != "" && h.CWD != "" {
+		// Past the header only the cwd is still wanted.
+		if h.CWD != "" && (h.ID != "" || i >= headerLines-1) {
 			break
 		}
 	}

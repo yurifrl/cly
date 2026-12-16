@@ -3,6 +3,7 @@ package sessionstore
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,6 +65,14 @@ func TestReadHeader(t *testing.T) {
 `)
 	if got := ReadHeader(claude); got != (Header{CWD: "/w/y"}) {
 		t.Fatalf("claude header = %+v", got)
+	}
+	// claude writes many bookkeeping records before the first cwd.
+	late := write(t, filepath.Join(dir, "late.jsonl"),
+		strings.Repeat(`{"type":"mode","mode":"normal","sessionId":"s"}`+"\n", 80)+
+			`{"type":"user","cwd":"/w/z","sessionId":"s"}`+"\n"+
+			`{"type":"session","id":"not-a-header"}`+"\n")
+	if got := ReadHeader(late); got != (Header{CWD: "/w/z"}) {
+		t.Fatalf("late cwd header = %+v", got)
 	}
 	if got := ReadHeader(filepath.Join(dir, "none")); got != (Header{}) {
 		t.Fatalf("missing = %+v", got)

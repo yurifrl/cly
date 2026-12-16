@@ -46,7 +46,7 @@ type searchIndex struct {
 }
 
 const (
-	searchIndexVersion      = 2
+	searchIndexVersion      = 3
 	searchUserMaxBytes      = 4 * 1024
 	searchAssistantMaxBytes = 12 * 1024
 	searchFirstMsgMaxBytes  = 400
@@ -152,12 +152,7 @@ func rebuildSearchIndex(idx *searchIndex, catalog Sessions) error {
 		existing, ok := idx.Sessions[id]
 		if ok && !existing.JsonlMtime.Before(f.Mtime) {
 			if cat, ok := catalogByID[id]; ok {
-				existing.Name = cat.Name
-				existing.Description = cat.Description
-				existing.Path = cat.Path
-				if !cat.SavedAt.IsZero() {
-					existing.SavedAt = cat.SavedAt
-				}
+				existing.applyCatalog(cat)
 			}
 			continue
 		}
@@ -167,11 +162,11 @@ func rebuildSearchIndex(idx *searchIndex, catalog Sessions) error {
 			JsonlPath:  f.Path,
 			JsonlMtime: f.Mtime,
 		}
+		// Most sessions are never saved to the catalog; the file's own cwd is
+		// what places them in a folder and lets them be resumed there.
+		entry.Path = sessionstore.ReadHeader(f.Path).CWD
 		if cat, ok := catalogByID[id]; ok {
-			entry.Name = cat.Name
-			entry.Description = cat.Description
-			entry.Path = cat.Path
-			entry.SavedAt = cat.SavedAt
+			entry.applyCatalog(cat)
 		}
 		entry.FirstUserMsg, entry.UserText, entry.AssistantText = extractExcerpt(f.Path)
 		idx.Sessions[id] = entry
@@ -183,6 +178,19 @@ func rebuildSearchIndex(idx *searchIndex, catalog Sessions) error {
 		}
 	}
 	return nil
+}
+
+// applyCatalog overlays what the user saved for a session. A catalog entry
+// without a path or date keeps the ones read from the session file.
+func (s *indexedSession) applyCatalog(cat Entry) {
+	s.Name = cat.Name
+	s.Description = cat.Description
+	if cat.Path != "" {
+		s.Path = cat.Path
+	}
+	if !cat.SavedAt.IsZero() {
+		s.SavedAt = cat.SavedAt
+	}
 }
 
 func extractExcerpt(path string) (firstUser, userText, assistantText string) {
