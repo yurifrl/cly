@@ -66,6 +66,8 @@ modules:
     python_file: ~/.config/cly/bundles/Pythonfile
     brew_file: ~/.config/cly/bundles/Brewfile
     rust_file: ~/.config/cly/bundles/Rustfile
+    git_file: ~/.config/cly/bundles/Gitfile
+    git_dir: ~/.local/share/repos
   agent_session:
     providers:
       claude:

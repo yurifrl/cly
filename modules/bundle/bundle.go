@@ -25,6 +25,8 @@ var (
 	forceCleanup  bool
 )
 
+const validBundleTypes = "brew, js, python/py, rust, go, tern, git, all"
+
 // Register adds the bundle command and subcommands to the root command.
 func Register(root *cobra.Command) {
 	getBundlers := func() (map[string]Bundler, func(), error) {
@@ -40,6 +42,7 @@ func Register(root *cobra.Command) {
 			"py":     NewPythonBundler(s),
 			"rust":   NewRustBundler(s),
 			"tern":   NewTernBundler(),
+			"git":    NewGitBundler(),
 		}
 		cleanup := func() {
 			if err := s.Close(); err != nil {
@@ -53,7 +56,7 @@ func Register(root *cobra.Command) {
 		Use:          "bundle [type]",
 		Short:        "Edit and sync packages from declarative bundle files",
 		SilenceUsage: true,
-		Long: `Unified declarative package management for brew, js, python, rust, go, and tern plugins.
+		Long: `Unified declarative package management for brew, js, python, rust, go, tern plugins, and git repos.
 
 Opens bundle file in $EDITOR, syncs after save, prompts to continue editing.
 
@@ -63,7 +66,8 @@ Types:
   python/py  Sync Python tools from Pythonfile
   rust       Sync Rust crates from Rsfile
   go         Sync Go tools from Gofile
-  tern       Sync Tern plugins from Ternfile (<id> <source> | <id> link:<dir>[?])`,
+  tern       Sync Tern plugins from Ternfile (<id> <source> | <id> link:<dir>[?])
+  git        Sync git repos from Gitfile into git_dir (--update clones/pulls without editor)`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bundlers, cleanup, err := getBundlers()
@@ -189,7 +193,7 @@ func runSync(bundlers map[string]Bundler, bundleType string) error {
 
 	bundler, ok := bundlers[bundleType]
 	if !ok {
-		return fmt.Errorf("unknown bundle type: %s (valid: brew, js, python/py, rust, go, tern, all)", bundleType)
+		return fmt.Errorf("unknown bundle type: %s (valid: %s)", bundleType, validBundleTypes)
 	}
 
 	if err := bundler.CheckDeps(); err != nil {
@@ -212,7 +216,7 @@ func runCheck(bundlers map[string]Bundler, bundleType string) error {
 
 	bundler, ok := bundlers[bundleType]
 	if !ok {
-		return fmt.Errorf("unknown bundle type: %s (valid: brew, js, python/py, rust, go, tern, all)", bundleType)
+		return fmt.Errorf("unknown bundle type: %s (valid: %s)", bundleType, validBundleTypes)
 	}
 
 	if err := bundler.CheckDeps(); err != nil {
@@ -231,7 +235,7 @@ func runCleanup(bundlers map[string]Bundler, bundleType string) error {
 
 	bundler, ok := bundlers[bundleType]
 	if !ok {
-		return fmt.Errorf("unknown bundle type: %s (valid: brew, js, python/py, rust, go, tern, all)", bundleType)
+		return fmt.Errorf("unknown bundle type: %s (valid: %s)", bundleType, validBundleTypes)
 	}
 
 	if err := bundler.CheckDeps(); err != nil {
@@ -242,7 +246,7 @@ func runCleanup(bundlers map[string]Bundler, bundleType string) error {
 }
 
 func runAll(bundlers map[string]Bundler, fn func(Bundler) error) error {
-	order := []string{"brew", "js", "python", "rust", "go", "tern"}
+	order := []string{"brew", "js", "python", "rust", "go", "tern", "git"}
 	var errs []error
 
 	for _, name := range order {
@@ -297,7 +301,7 @@ func runIterative(bundlers map[string]Bundler, bundleType string) error {
 
 	bundler, ok := bundlers[bundleType]
 	if !ok {
-		return fmt.Errorf("unknown bundle type: %s (valid: brew, js, python/py, rust, go, tern)", bundleType)
+		return fmt.Errorf("unknown bundle type: %s (valid: %s)", bundleType, validBundleTypes)
 	}
 
 	if err := bundler.CheckDeps(); err != nil {

@@ -29,6 +29,8 @@ modules:
     python_file: ~/.config/cly/bundles/Pythonfile
     brew_file: ~/.config/cly/bundles/Brewfile
     rust_file: ~/.config/cly/bundles/Rustfile
+    git_file: ~/.config/cly/bundles/Gitfile
+    git_dir: ~/.local/share/repos
   helpy:
     preprompt: "You help answer questions based on the HELP.md below. Explain commands, shortcuts, and workflows. ONLY modify files if explicitly instructed."
     docs_dir: ~/DotFiles/docs
