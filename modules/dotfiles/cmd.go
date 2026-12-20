@@ -287,7 +287,11 @@ func runSync(cmd *cobra.Command, args []string) error {
 			printJsoncResult(m, result)
 		} else {
 			result = CreateSymlink(m)
-			printResult(m, result)
+			if m.ViaTernSetup {
+				printTernLink(m, result)
+			} else {
+				printResult(m, result)
+			}
 		}
 		if failFastFlag && (result.State == StateError || result.State == StateConflict) {
 			return fmt.Errorf("%s: %s", m.Destination, result.Error)

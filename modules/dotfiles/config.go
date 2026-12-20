@@ -21,6 +21,9 @@ type Mapping struct {
 	// when the entry was ungated. Kept so output can show why a
 	// machine-specific line applied.
 	Gate string
+	// ViaTernSetup marks the symlink mapping injected by @tern-settings-setup
+	// so its log line uses the Tern setup emoji and names the detected OS.
+	ViaTernSetup bool
 }
 
 // CacheEntry models a single `@exec` directive. The whole rest-of-line

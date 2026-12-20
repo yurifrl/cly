@@ -115,6 +115,7 @@ func TestParseConfig_TernSettingsSetup(t *testing.T) {
 	require.Len(t, cfg.Mappings, 1)
 	assert.Equal(t, filepath.Join(dir, "home/.config/tern/settings.json"), cfg.Mappings[0].Source)
 	assert.Equal(t, expandTilde("~/.config/tern/settings.json"), cfg.Mappings[0].Destination)
+	assert.True(t, cfg.Mappings[0].ViaTernSetup)
 
 	require.NoError(t, os.WriteFile(configPath, []byte("@tern-settings-setup extra\n"), 0o644))
 	cfg, err = ParseConfig(configPath)

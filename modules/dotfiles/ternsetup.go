@@ -45,7 +45,7 @@ func parseTernSetupLine(cfg *Config, line string, lineNum int, baseDir string) e
 		LineNum:    lineNum,
 	}
 
-	m := Mapping{LineNum: lineNum}
+	m := Mapping{LineNum: lineNum, ViaTernSetup: true}
 	switch ternSetupGOOS {
 	case "darwin":
 		m.Source, m.Destination = entry.DarwinRepo, entry.DarwinLive
@@ -119,6 +119,30 @@ func applyTernSettingsSetup(entry TernSetupEntry, failFast bool) error {
 		printTernMerge(entry.Overlay, repo, changed)
 	}
 	return nil
+}
+
+// printTernLink logs the OS-specific symlink managed by @tern-settings-setup
+// using the Tern setup emoji so it is distinguishable from regular mappings.
+func printTernLink(m Mapping, r LinkResult) {
+	osName := ternSetupGOOS
+	src := shortenPath(m.Source)
+	dest := shortenPath(m.Destination)
+	switch r.State {
+	case StateLinked:
+		if mut.DryRun() {
+			fmt.Printf("%s detected %s — would symlink %s -> %s (dry-run)\n",
+				style.BlueStyle.Render("🪶 Tern setup:"), osName, dest, src)
+			return
+		}
+		fmt.Printf("%s detected %s — symlink %s -> %s\n",
+			style.GreenStyle.Render("🪶 Tern setup:"), osName, dest, src)
+	case StateMissing:
+		fmt.Printf("%s detected %s — source missing %s\n",
+			style.YellowStyle.Render("🪶 Tern setup:"), osName, src)
+	default:
+		fmt.Printf("%s detected %s — %s: %s\n",
+			style.RedStyle.Render("🪶 Tern setup:"), osName, dest, r.Error)
+	}
 }
 
 func printTernGrab(live, overlay string, changed bool) {
