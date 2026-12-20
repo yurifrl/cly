@@ -122,6 +122,8 @@ func installCacheDir() string {
 //   - Two identical @exec lines hash to the same value: the first run
 //     populates the lock entry and the second is a cache hit, so the
 //     command runs once.
+//   - Entries marked `@exec!` (CacheEntry.Always) run on every call,
+//     ignoring the hash hit and opts.Force; the lock entry is refreshed.
 //
 // URL entries ('@exec <url>' pointing at an http(s) script) replace the
 // removed '@install': the script is downloaded, cached under its content
@@ -181,7 +183,7 @@ func ApplyCache(cfg *Config, lock *DotfilesLock, opts CacheApplyOptions) error {
 			}
 		}
 
-		if !opts.Force && prev.Hash == newHash {
+		if !opts.Force && !entry.Always && prev.Hash == newHash {
 			fmt.Printf("  %s cache %s: %s%s\n", style.SubtleStyle.Render("✓"), short, display, gateSuffix(entry.Gate))
 			// Make sure FlaggedForDelete is cleared (entry is in cfg) and
 			// Command is up-to-date (legacy entries may lack it).

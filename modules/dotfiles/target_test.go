@@ -155,6 +155,7 @@ func TestParseConfig_MatchedGateIsRecordedOnEntries(t *testing.T) {
 		"./mac -> " + filepath.Join(dir, "mac.out") + " @target os=darwin arch=arm64",
 		"./always -> " + filepath.Join(dir, "always.out"),
 		"@exec echo c @target os=darwin",
+		"@exec! echo always @target os=darwin",
 		"@exec https://example.com/i.sh @target os=darwin",
 	}, "\n")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -182,6 +183,12 @@ func TestParseConfig_MatchedGateIsRecordedOnEntries(t *testing.T) {
 		t.Fatalf("cache gate = %q, want %q", got, want)
 	}
 	if got, want := cfg.CacheEntries[1].Gate, "@target os=darwin"; got != want {
+		t.Fatalf("always cache gate = %q, want %q", got, want)
+	}
+	if !cfg.CacheEntries[1].Always {
+		t.Fatalf("gated @exec! entry must keep Always")
+	}
+	if got, want := cfg.CacheEntries[2].Gate, "@target os=darwin"; got != want {
 		t.Fatalf("url cache gate = %q, want %q", got, want)
 	}
 }

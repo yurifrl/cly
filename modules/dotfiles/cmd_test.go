@@ -103,6 +103,24 @@ func TestDotfilesIntegration(t *testing.T) {
 		assert.Equal(t, "xx", readLog())
 	})
 
+	t.Run("sync runs @exec! entries on every invocation without -i", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		logFile := filepath.Join(tmpDir, "runs.log")
+		configContent := "@exec! printf x >> " + logFile
+		configPath := filepath.Join(tmpDir, "dotfiles.conf")
+		require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
+
+		for range 2 {
+			cmd := exec.Command(binary, "dotfiles", "--config", configPath)
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, "output: %s", output)
+		}
+
+		data, err := os.ReadFile(logFile)
+		require.NoError(t, err)
+		assert.Equal(t, "xx", string(data), "@exec! must run on every plain sync")
+	})
+
 	t.Run("status shows mapping states", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		sourceFile := filepath.Join(tmpDir, "source.txt")
@@ -224,6 +242,23 @@ func TestParseConfig_CacheEmptyCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cfg.Errors, 1)
 	assert.Contains(t, cfg.Errors[0], "@exec requires a command")
+}
+
+func TestParseConfig_AlwaysExecDirective(t *testing.T) {
+	content := "@exec! echo always\n@exec echo once\n@exec!\n"
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "dotfiles.conf")
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0644))
+
+	cfg, err := ParseConfig(configPath)
+	require.NoError(t, err)
+	require.Len(t, cfg.CacheEntries, 2)
+	assert.Equal(t, "echo always", cfg.CacheEntries[0].Command)
+	assert.True(t, cfg.CacheEntries[0].Always)
+	assert.Equal(t, "echo once", cfg.CacheEntries[1].Command)
+	assert.False(t, cfg.CacheEntries[1].Always)
+	require.Len(t, cfg.Errors, 1)
+	assert.Contains(t, cfg.Errors[0], "@exec! requires a command")
 }
 
 func TestParseConfig_CacheDirectiveRenamed(t *testing.T) {

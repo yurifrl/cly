@@ -33,8 +33,12 @@ type Mapping struct {
 // Two identical `@exec` lines hash to the same value and are de-facto
 // idempotent — the second occurrence becomes a cache hit on the first's
 // lock entry, so the command runs once per unique command text.
+//
+// `@exec!` keeps the same command/hash tracking but sets Always: the entry
+// runs on every sync regardless of the lock hash, without needing -i.
 type CacheEntry struct {
 	Command string
+	Always  bool
 	LineNum int
 	Gate    string
 }
@@ -204,7 +208,15 @@ func parseJobLine(cfg *Config, line string, lineNum int) error {
 		return fmt.Errorf("@once is removed; use @exec instead")
 	}
 
-	if !strings.HasPrefix(line, "@exec ") && line != "@exec" {
+	directive := ""
+	always := false
+	switch {
+	case line == "@exec" || strings.HasPrefix(line, "@exec "):
+		directive = "@exec"
+	case line == "@exec!" || strings.HasPrefix(line, "@exec! "):
+		directive = "@exec!"
+		always = true
+	default:
 		fields := strings.Fields(line)
 		name := "@"
 		if len(fields) > 0 {
@@ -213,17 +225,18 @@ func parseJobLine(cfg *Config, line string, lineNum int) error {
 		return fmt.Errorf("unknown directive %q", name)
 	}
 
-	command := strings.TrimSpace(strings.TrimPrefix(line, "@exec"))
+	command := strings.TrimSpace(strings.TrimPrefix(line, directive))
 	if command == "" {
-		return fmt.Errorf("@exec requires a command")
+		return fmt.Errorf("%s requires a command", directive)
 	}
 
 	if legacyCacheNameForm.MatchString(command) {
-		return fmt.Errorf("@exec no longer takes a name; use '@exec <command>' (the command itself is the identity)")
+		return fmt.Errorf("%s no longer takes a name; use '%s <command>' (the command itself is the identity)", directive, directive)
 	}
 
 	cfg.CacheEntries = append(cfg.CacheEntries, CacheEntry{
 		Command: command,
+		Always:  always,
 		LineNum: lineNum,
 	})
 	return nil

@@ -72,6 +72,28 @@ func TestApplyCache_HashSkipAndInvalidate(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestApplyCache_AlwaysRunsDespiteHashHit(t *testing.T) {
+	withShellSh(t)
+	tmp := t.TempDir()
+	logFile := filepath.Join(tmp, "runs.log")
+	cfg := &Config{
+		BaseDir: tmp,
+		CacheEntries: []CacheEntry{
+			{Command: "printf x >> " + logFile},
+			{Command: "printf y >> " + logFile, Always: true},
+		},
+	}
+	lock := &DotfilesLock{}
+
+	for range 2 {
+		require.NoError(t, ApplyCache(cfg, lock, CacheApplyOptions{}))
+	}
+
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Equal(t, "xyy", string(data), "hash-keyed entry runs once; @exec! entry runs every time")
+}
+
 func TestApplyCache_ExitCodeCaptured(t *testing.T) {
 	withShellSh(t)
 	cfg := &Config{
