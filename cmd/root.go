@@ -33,6 +33,7 @@ import (
 	"github.com/yurifrl/cly/modules/skills"
 	"github.com/yurifrl/cly/modules/statusline"
 	"github.com/yurifrl/cly/modules/update"
+	"github.com/yurifrl/cly/modules/utils"
 	"github.com/yurifrl/cly/modules/uuid"
 	"github.com/yurifrl/cly/modules/zl"
 	"github.com/yurifrl/cly/modules/zs"
@@ -101,6 +102,7 @@ func init() {
 	obsidiantools.Register(RootCmd)
 	statusline.Register(RootCmd)
 	update.Register(RootCmd)
+	utils.Register(RootCmd)
 	zl.Register(RootCmd)
 	oi.Register(RootCmd)
 	skills.Register(RootCmd)
