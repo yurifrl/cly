@@ -1,4 +1,4 @@
-package utils
+package jsonmerge
 
 import (
 	"os"
@@ -167,4 +167,20 @@ func TestMergeFiles_InvalidTargetReturnsError(t *testing.T) {
 	_, err := MergeFiles(overlay, target)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "target.json")
+}
+
+func TestMergeFiles_PreserveLeadingComments(t *testing.T) {
+	dir := t.TempDir()
+	overlay := writeTemp(t, dir, "overlay.jsonc", `{"b": 2}`)
+	target := writeTemp(t, dir, "target.jsonc", "// header comment\n// line two\n{\n  \"a\": 1\n}")
+
+	changed, err := MergeFilesWithOptions(overlay, target, MergeOptions{PreserveLeadingComments: true})
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "// header comment\n// line two\n")
+	assert.Contains(t, string(got), `"a": 1`)
+	assert.Contains(t, string(got), `"b": 2`)
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"github.com/yurifrl/cly/internal/jsonmerge"
 	pkgconfig "github.com/yurifrl/cly/pkg/config"
 )
 
@@ -31,7 +32,7 @@ When <target> does not exist it is created from the overlay. When the merge
 changes nothing the file is left untouched.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			changed, err := MergeFiles(pkgconfig.ExpandPath(args[0]), pkgconfig.ExpandPath(args[1]))
+			changed, err := jsonmerge.MergeFiles(pkgconfig.ExpandPath(args[0]), pkgconfig.ExpandPath(args[1]))
 			if err != nil {
 				return err
 			}

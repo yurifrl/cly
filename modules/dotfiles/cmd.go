@@ -42,6 +42,7 @@ Config syntax (dotfiles.conf):
   @exec! <command>                     always runs on every sync, ignoring the hash skip (no -i needed)
   @exec <url>                          download+run http(s) install script; re-runs when the script's content changes
   @json-merge <overlay> <target>      deep-merge JSON/JSONC overlay into target on every sync (target-only keys kept)
+  @tern-settings-setup                 grab live Tern settings into home/.tern/settings.jsonc, merge both platform files, symlink current OS
   @op account=x ./s.op -> ~/d                       1Password inject (-o flag)
   @op account=x op://vault/item/field -> ~/d         1Password read secret (-o flag)
   @op account=x op://vault/item/field -> ~/key | format-ssh @target os=linux
@@ -63,8 +64,8 @@ a conflicting destination the overlay wins.
 Use --user <name> to apply another user's overlay (and to drive @target user=)
 instead of the detected username.
 
-Use -i to force re-run of every @exec entry along with ! commands (@exec!
-and @json-merge entries always run).
+Use -i to force re-run of every @exec entry along with ! commands (@exec!,
+@json-merge and @tern-settings-setup entries always run).
 Use --cache to run only the @exec entries (skips the rest of sync); both ignore
 the hash skip.
 
@@ -273,6 +274,9 @@ func runSync(cmd *cobra.Command, args []string) error {
 	}
 
 	if err := ApplyJSONMerges(cfg, failFastFlag); err != nil {
+		return err
+	}
+	if err := ApplyTernSettingsSetup(cfg, failFastFlag); err != nil {
 		return err
 	}
 

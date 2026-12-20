@@ -6,6 +6,8 @@
 - `@exec! <command>` — like `@exec`, but runs on every `cly dotfiles` sync regardless of the lock hash, without needing `-i` (for build/merge steps that must track the destination, e.g. Tern settings)
 - `cly utils json-merge <overlay> <target>` — order-preserving deep merge of a JSON/JSONC overlay into an existing file in place: nested objects merge recursively with overlay keys winning, target-only keys survive, arrays/scalars replace, `${VAR}` expands, and an unchanged result leaves the file untouched
 - `@json-merge <overlay> <target>` — dotfiles directive running that same merge on every sync without needing `-i` (supports quoted paths and `@target` gates); Tern settings use it directly instead of `@exec! cly utils json-merge`
+- `@tern-settings-setup` — one-line Tern bootstrap run on every sync: grabs live non-symlink `~/.config/tern/settings.json` / `~/Library/Application Support/Tern/settings.json` into `home/.tern/settings.jsonc` (preserving its leading comments), deep-merges the overlay into both platform repo files regardless of OS, and symlinks the current OS's file (mapping tracked in the lock so removals are cleaned up); logs with `🪶 Tern setup:`
+- The JSON merge implementation moved to `internal/jsonmerge`; `cly utils json-merge`, `@json-merge` and `@tern-settings-setup` all share it
 
 ## 2026-11-17 Tern Bundler
 

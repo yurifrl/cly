@@ -1,4 +1,4 @@
-package utils
+package jsonmerge
 
 import (
 	"bytes"
@@ -35,6 +35,9 @@ type MergeOptions struct {
 	// DryRun computes the merged document and reports whether the target would
 	// change without creating or writing it.
 	DryRun bool
+	// PreserveLeadingComments keeps a JSONC target's leading comment block
+	// (before the opening brace) when rewriting it.
+	PreserveLeadingComments bool
 }
 
 // MergeFiles deep-merges the JSON/JSONC file at overlayPath over targetPath
@@ -73,6 +76,11 @@ func MergeFilesWithOptions(overlayPath, targetPath string, opts MergeOptions) (b
 	if err != nil {
 		return false, err
 	}
+	if opts.PreserveLeadingComments {
+		if prefix := leadingCommentBlock(existing); len(prefix) > 0 {
+			out = append(append([]byte{}, prefix...), out...)
+		}
+	}
 	if bytes.Equal(existing, out) {
 		return false, nil
 	}
@@ -99,6 +107,38 @@ func readDocument(path string) (any, error) {
 		return nil, fmt.Errorf("read overlay: %w", err)
 	}
 	return decodeDocument(raw, path)
+}
+
+// leadingCommentBlock returns the leading // and /* */ comment lines of a
+// JSONC document (including blank lines between them) with their newlines, so
+// a rewritten JSONC file keeps its header comments.
+func leadingCommentBlock(raw []byte) []byte {
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	var out []byte
+	inBlock := false
+	for _, line := range lines {
+		trimmed := bytes.TrimSpace(line)
+		if inBlock {
+			out = append(out, line...)
+			if bytes.Contains(trimmed, []byte("*/")) {
+				inBlock = false
+			}
+			continue
+		}
+		if len(trimmed) == 0 || bytes.HasPrefix(trimmed, []byte("//")) {
+			out = append(out, line...)
+			continue
+		}
+		if bytes.HasPrefix(trimmed, []byte("/*")) {
+			out = append(out, line...)
+			if !bytes.Contains(trimmed, []byte("*/")) {
+				inBlock = true
+			}
+			continue
+		}
+		break
+	}
+	return out
 }
 
 func decodeDocument(raw []byte, path string) (any, error) {

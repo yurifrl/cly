@@ -80,6 +80,7 @@ type Config struct {
 	InstallCommands []InstallCommand
 	CacheEntries    []CacheEntry
 	JSONMerges      []JSONMergeEntry
+	TernSetups      []TernSetupEntry
 	OpMappings      []OpMapping
 	Errors          []string
 }
@@ -98,6 +99,7 @@ func (cfg *Config) merge(src *Config, configPath string) {
 	cfg.InstallCommands = append(cfg.InstallCommands, src.InstallCommands...)
 	cfg.CacheEntries = append(cfg.CacheEntries, src.CacheEntries...)
 	cfg.JSONMerges = append(cfg.JSONMerges, src.JSONMerges...)
+	cfg.TernSetups = append(cfg.TernSetups, src.TernSetups...)
 	cfg.OpMappings = append(cfg.OpMappings, src.OpMappings...)
 	for _, e := range src.Errors {
 		cfg.Errors = append(cfg.Errors, fmt.Sprintf("%s: %s", filepath.Base(configPath), e))
@@ -105,12 +107,12 @@ func (cfg *Config) merge(src *Config, configPath string) {
 }
 
 // entryCounts snapshots the length of every entry slice.
-func (cfg *Config) entryCounts() [5]int {
-	return [5]int{len(cfg.Mappings), len(cfg.InstallCommands), len(cfg.CacheEntries), len(cfg.JSONMerges), len(cfg.OpMappings)}
+func (cfg *Config) entryCounts() [6]int {
+	return [6]int{len(cfg.Mappings), len(cfg.InstallCommands), len(cfg.CacheEntries), len(cfg.JSONMerges), len(cfg.TernSetups), len(cfg.OpMappings)}
 }
 
 // stampGate records gate on every entry appended since the given snapshot.
-func (cfg *Config) stampGate(before [5]int, gate string) {
+func (cfg *Config) stampGate(before [6]int, gate string) {
 	for i := before[0]; i < len(cfg.Mappings); i++ {
 		cfg.Mappings[i].Gate = gate
 	}
@@ -123,7 +125,10 @@ func (cfg *Config) stampGate(before [5]int, gate string) {
 	for i := before[3]; i < len(cfg.JSONMerges); i++ {
 		cfg.JSONMerges[i].Gate = gate
 	}
-	for i := before[4]; i < len(cfg.OpMappings); i++ {
+	for i := before[4]; i < len(cfg.TernSetups); i++ {
+		cfg.TernSetups[i].Gate = gate
+	}
+	for i := before[5]; i < len(cfg.OpMappings); i++ {
 		cfg.OpMappings[i].Gate = gate
 	}
 }
@@ -176,6 +181,10 @@ func ParseConfig(configPath string) (*Config, error) {
 		case strings.HasPrefix(line, "!"):
 			cmd := strings.TrimSpace(line[1:])
 			cfg.InstallCommands = append(cfg.InstallCommands, InstallCommand{Command: cmd})
+		case strings.HasPrefix(line, "@tern-settings-setup") && (line == "@tern-settings-setup" || strings.HasPrefix(line, "@tern-settings-setup ")):
+			if err := parseTernSetupLine(cfg, line, lineNum, baseDir); err != nil {
+				cfg.Errors = append(cfg.Errors, fmt.Sprintf("line %d: %s", lineNum, err.Error()))
+			}
 		case strings.HasPrefix(line, "@json-merge") && (line == "@json-merge" || strings.HasPrefix(line, "@json-merge ")):
 			if err := parseJSONMergeLine(cfg, line, lineNum, baseDir); err != nil {
 				cfg.Errors = append(cfg.Errors, fmt.Sprintf("line %d: %s", lineNum, err.Error()))

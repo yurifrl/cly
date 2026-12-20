@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/yurifrl/cly/modules/utils"
+	"github.com/yurifrl/cly/internal/jsonmerge"
 	"github.com/yurifrl/cly/pkg/mut"
 	"github.com/yurifrl/cly/pkg/style"
 )
@@ -70,9 +70,9 @@ func readJSONMergeTarget(s string) (string, bool) {
 // without needing -i; an unchanged target is not rewritten. Failures print and
 // continue unless failFast is set.
 func ApplyJSONMerges(cfg *Config, failFast bool) error {
-	opts := utils.MergeOptions{DryRun: mut.DryRun()}
+	opts := jsonmerge.MergeOptions{DryRun: mut.DryRun()}
 	for _, entry := range cfg.JSONMerges {
-		changed, err := utils.MergeFilesWithOptions(entry.Overlay, entry.Target, opts)
+		changed, err := jsonmerge.MergeFilesWithOptions(entry.Overlay, entry.Target, opts)
 		if err != nil {
 			fmt.Printf("  %s %s: %v%s\n",
 				style.RedStyle.Render("❌ Merge:"),
