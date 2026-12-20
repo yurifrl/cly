@@ -41,6 +41,7 @@ Config syntax (dotfiles.conf):
   @exec <command>                      runs once; re-runs only when the command text changes (sha256-keyed)
   @exec! <command>                     always runs on every sync, ignoring the hash skip (no -i needed)
   @exec <url>                          download+run http(s) install script; re-runs when the script's content changes
+  @json-merge <overlay> <target>      deep-merge JSON/JSONC overlay into target on every sync (target-only keys kept)
   @op account=x ./s.op -> ~/d                       1Password inject (-o flag)
   @op account=x op://vault/item/field -> ~/d         1Password read secret (-o flag)
   @op account=x op://vault/item/field -> ~/key | format-ssh @target os=linux
@@ -63,7 +64,7 @@ Use --user <name> to apply another user's overlay (and to drive @target user=)
 instead of the detected username.
 
 Use -i to force re-run of every @exec entry along with ! commands (@exec!
-entries always run).
+and @json-merge entries always run).
 Use --cache to run only the @exec entries (skips the rest of sync); both ignore
 the hash skip.
 
@@ -269,6 +270,10 @@ func runSync(cmd *cobra.Command, args []string) error {
 		if err := confirmBackups(cfg, oldLock); err != nil {
 			return err
 		}
+	}
+
+	if err := ApplyJSONMerges(cfg, failFastFlag); err != nil {
+		return err
 	}
 
 	for _, m := range cfg.Mappings {

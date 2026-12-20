@@ -157,6 +157,7 @@ func TestParseConfig_MatchedGateIsRecordedOnEntries(t *testing.T) {
 		"@exec echo c @target os=darwin",
 		"@exec! echo always @target os=darwin",
 		"@exec https://example.com/i.sh @target os=darwin",
+		"@json-merge a.jsonc b.json @target os=darwin",
 	}, "\n")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -190,6 +191,12 @@ func TestParseConfig_MatchedGateIsRecordedOnEntries(t *testing.T) {
 	}
 	if got, want := cfg.CacheEntries[2].Gate, "@target os=darwin"; got != want {
 		t.Fatalf("url cache gate = %q, want %q", got, want)
+	}
+	if len(cfg.JSONMerges) != 1 {
+		t.Fatalf("json merges = %d, want 1", len(cfg.JSONMerges))
+	}
+	if got, want := cfg.JSONMerges[0].Gate, "@target os=darwin"; got != want {
+		t.Fatalf("json merge gate = %q, want %q", got, want)
 	}
 }
 

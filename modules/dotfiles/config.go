@@ -43,6 +43,16 @@ type CacheEntry struct {
 	Gate    string
 }
 
+// JSONMergeEntry models a `@json-merge <overlay> <target>` directive. The
+// merge runs on every sync: overlay keys win, target-only keys survive, and
+// an unchanged result leaves the target untouched.
+type JSONMergeEntry struct {
+	Overlay string
+	Target  string
+	LineNum int
+	Gate    string
+}
+
 type OpMapping struct {
 	Source      string
 	Destination string
@@ -69,6 +79,7 @@ type Config struct {
 	Mappings        []Mapping
 	InstallCommands []InstallCommand
 	CacheEntries    []CacheEntry
+	JSONMerges      []JSONMergeEntry
 	OpMappings      []OpMapping
 	Errors          []string
 }
@@ -86,6 +97,7 @@ func (cfg *Config) merge(src *Config, configPath string) {
 	cfg.Mappings = append(cfg.Mappings, src.Mappings...)
 	cfg.InstallCommands = append(cfg.InstallCommands, src.InstallCommands...)
 	cfg.CacheEntries = append(cfg.CacheEntries, src.CacheEntries...)
+	cfg.JSONMerges = append(cfg.JSONMerges, src.JSONMerges...)
 	cfg.OpMappings = append(cfg.OpMappings, src.OpMappings...)
 	for _, e := range src.Errors {
 		cfg.Errors = append(cfg.Errors, fmt.Sprintf("%s: %s", filepath.Base(configPath), e))
@@ -93,12 +105,12 @@ func (cfg *Config) merge(src *Config, configPath string) {
 }
 
 // entryCounts snapshots the length of every entry slice.
-func (cfg *Config) entryCounts() [4]int {
-	return [4]int{len(cfg.Mappings), len(cfg.InstallCommands), len(cfg.CacheEntries), len(cfg.OpMappings)}
+func (cfg *Config) entryCounts() [5]int {
+	return [5]int{len(cfg.Mappings), len(cfg.InstallCommands), len(cfg.CacheEntries), len(cfg.JSONMerges), len(cfg.OpMappings)}
 }
 
 // stampGate records gate on every entry appended since the given snapshot.
-func (cfg *Config) stampGate(before [4]int, gate string) {
+func (cfg *Config) stampGate(before [5]int, gate string) {
 	for i := before[0]; i < len(cfg.Mappings); i++ {
 		cfg.Mappings[i].Gate = gate
 	}
@@ -108,7 +120,10 @@ func (cfg *Config) stampGate(before [4]int, gate string) {
 	for i := before[2]; i < len(cfg.CacheEntries); i++ {
 		cfg.CacheEntries[i].Gate = gate
 	}
-	for i := before[3]; i < len(cfg.OpMappings); i++ {
+	for i := before[3]; i < len(cfg.JSONMerges); i++ {
+		cfg.JSONMerges[i].Gate = gate
+	}
+	for i := before[4]; i < len(cfg.OpMappings); i++ {
 		cfg.OpMappings[i].Gate = gate
 	}
 }
@@ -161,6 +176,10 @@ func ParseConfig(configPath string) (*Config, error) {
 		case strings.HasPrefix(line, "!"):
 			cmd := strings.TrimSpace(line[1:])
 			cfg.InstallCommands = append(cfg.InstallCommands, InstallCommand{Command: cmd})
+		case strings.HasPrefix(line, "@json-merge") && (line == "@json-merge" || strings.HasPrefix(line, "@json-merge ")):
+			if err := parseJSONMergeLine(cfg, line, lineNum, baseDir); err != nil {
+				cfg.Errors = append(cfg.Errors, fmt.Sprintf("line %d: %s", lineNum, err.Error()))
+			}
 		case strings.HasPrefix(line, "@op "):
 			if err := parseOpLine(cfg, line, lineNum, baseDir); err != nil {
 				cfg.Errors = append(cfg.Errors, fmt.Sprintf("line %d: %s", lineNum, err.Error()))

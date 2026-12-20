@@ -129,6 +129,21 @@ func TestMergeFiles_NullOverridesAndArraysReplace(t *testing.T) {
 	assert.Equal(t, "{\n  \"a\": null,\n  \"b\": 2,\n  \"list\": []\n}", string(got))
 }
 
+func TestMergeFilesWithOptions_DryRunReportsChangeWithoutWriting(t *testing.T) {
+	dir := t.TempDir()
+	overlay := writeTemp(t, dir, "overlay.json", `{"theme": "dark"}`)
+	original := "{\n  \"theme\": \"light\"\n}"
+	target := writeTemp(t, dir, "target.json", original)
+
+	changed, err := MergeFilesWithOptions(overlay, target, MergeOptions{DryRun: true})
+	require.NoError(t, err)
+	assert.True(t, changed)
+
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(got))
+}
+
 func TestMergeFiles_InvalidOverlayLeavesTargetUntouched(t *testing.T) {
 	dir := t.TempDir()
 	overlay := writeTemp(t, dir, "overlay.jsonc", `{invalid`)

@@ -121,6 +121,36 @@ func TestDotfilesIntegration(t *testing.T) {
 		assert.Equal(t, "xx", string(data), "@exec! must run on every plain sync")
 	})
 
+	t.Run("sync runs @json-merge directives on every invocation without -i", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		overlayPath := filepath.Join(tmpDir, "overlay.jsonc")
+		targetDir := filepath.Join(tmpDir, "app support")
+		require.NoError(t, os.MkdirAll(targetDir, 0755))
+		targetPath := filepath.Join(targetDir, "settings.json")
+		require.NoError(t, os.WriteFile(targetPath, []byte(`{"theme":"light","custom":true}`), 0644))
+		configPath := filepath.Join(tmpDir, "dotfiles.conf")
+		require.NoError(t, os.WriteFile(configPath, []byte("@json-merge "+overlayPath+" "+targetPath), 0644))
+
+		require.NoError(t, os.WriteFile(overlayPath, []byte(`{"theme":"dark"}`), 0644))
+		cmd := exec.Command(binary, "dotfiles", "--config", configPath)
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "output: %s", output)
+		data, err := os.ReadFile(targetPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), `"theme": "dark"`)
+		assert.Contains(t, string(data), `"custom": true`)
+
+		// Changing the overlay and running again with no -i must re-merge.
+		require.NoError(t, os.WriteFile(overlayPath, []byte(`{"theme":"solarized"}`), 0644))
+		cmd = exec.Command(binary, "dotfiles", "--config", configPath)
+		output, err = cmd.CombinedOutput()
+		require.NoError(t, err, "output: %s", output)
+		data, err = os.ReadFile(targetPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), `"theme": "solarized"`)
+		assert.Contains(t, string(data), `"custom": true`)
+	})
+
 	t.Run("status shows mapping states", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		sourceFile := filepath.Join(tmpDir, "source.txt")
@@ -259,6 +289,26 @@ func TestParseConfig_AlwaysExecDirective(t *testing.T) {
 	assert.False(t, cfg.CacheEntries[1].Always)
 	require.Len(t, cfg.Errors, 1)
 	assert.Contains(t, cfg.Errors[0], "@exec! requires a command")
+}
+
+func TestParseConfig_JSONMergeDirective(t *testing.T) {
+	content := `@json-merge "home/.tern/my settings.jsonc" home/app/settings.json
+@json-merge
+@json-merge onlyone
+`
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "dotfiles.conf")
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0644))
+
+	cfg, err := ParseConfig(configPath)
+	require.NoError(t, err)
+	require.Len(t, cfg.JSONMerges, 1)
+	assert.Equal(t, filepath.Join(tmpDir, "home/.tern/my settings.jsonc"), cfg.JSONMerges[0].Overlay)
+	assert.Equal(t, filepath.Join(tmpDir, "home/app/settings.json"), cfg.JSONMerges[0].Target)
+	assert.Equal(t, 1, cfg.JSONMerges[0].LineNum)
+	require.Len(t, cfg.Errors, 2)
+	assert.Contains(t, cfg.Errors[0], "@json-merge requires an overlay and a target")
+	assert.Contains(t, cfg.Errors[1], "@json-merge requires an overlay and a target")
 }
 
 func TestParseConfig_CacheDirectiveRenamed(t *testing.T) {

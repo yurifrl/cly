@@ -30,12 +30,25 @@ func (o *orderedObject) set(key string, val any) {
 	o.vals[key] = val
 }
 
+// MergeOptions controls MergeFilesWithOptions.
+type MergeOptions struct {
+	// DryRun computes the merged document and reports whether the target would
+	// change without creating or writing it.
+	DryRun bool
+}
+
 // MergeFiles deep-merges the JSON/JSONC file at overlayPath over targetPath
 // in place and returns whether targetPath was written. Objects merge
 // recursively, overlay scalars and arrays replace target values, and keys
 // present only in the target are preserved. Both inputs accept JSONC comments,
 // trailing commas, and ${VAR} expansion.
 func MergeFiles(overlayPath, targetPath string) (bool, error) {
+	return MergeFilesWithOptions(overlayPath, targetPath, MergeOptions{})
+}
+
+// MergeFilesWithOptions is MergeFiles with options. With DryRun nothing is
+// written; the return value still reports whether the target would change.
+func MergeFilesWithOptions(overlayPath, targetPath string, opts MergeOptions) (bool, error) {
 	overlay, err := readDocument(overlayPath)
 	if err != nil {
 		return false, err
@@ -62,6 +75,9 @@ func MergeFiles(overlayPath, targetPath string) (bool, error) {
 	}
 	if bytes.Equal(existing, out) {
 		return false, nil
+	}
+	if opts.DryRun {
+		return true, nil
 	}
 
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
