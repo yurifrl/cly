@@ -77,6 +77,7 @@ func ApplyTernSettingsSetup(cfg *Config, failFast bool) error {
 func applyTernSettingsSetup(entry TernSetupEntry, failFast bool) error {
 	// Live files that are not symlinks yet hold real settings: absorb them
 	// into the shared JSONC overlay before it is merged into both platforms.
+	overlayChanged := false
 	for _, live := range []string{entry.LinuxLive, entry.DarwinLive} {
 		info, err := os.Lstat(live)
 		if os.IsNotExist(err) {
@@ -103,8 +104,12 @@ func applyTernSettingsSetup(entry TernSetupEntry, failFast bool) error {
 			fmt.Printf("  %s tern setup: grab %s: %v\n", style.RedStyle.Render("❌"), shortenPath(live), err)
 			continue
 		}
-		printTernGrab(live, entry.Overlay, changed)
+		if changed {
+			overlayChanged = true
+			printTernGrab(live, entry.Overlay)
+		}
 	}
+	printTernOverlay(entry.Overlay, overlayChanged)
 
 	// Both platform copies get the shared overlay regardless of current OS.
 	for _, repo := range []string{entry.LinuxRepo, entry.DarwinRepo} {
@@ -145,17 +150,28 @@ func printTernLink(m Mapping, r LinkResult) {
 	}
 }
 
-func printTernGrab(live, overlay string, changed bool) {
-	switch {
-	case changed && mut.DryRun():
+func printTernGrab(live, overlay string) {
+	if mut.DryRun() {
 		fmt.Printf("%s grabbed %s -> %s (dry-run)\n",
 			style.BlueStyle.Render("🪶 Tern setup:"), shortenPath(live), shortenPath(overlay))
+		return
+	}
+	fmt.Printf("%s grabbed %s -> %s\n",
+		style.GreenStyle.Render("🪶 Tern setup:"), shortenPath(live), shortenPath(overlay))
+}
+
+func printTernOverlay(overlay string, changed bool) {
+	name := shortenPath(overlay)
+	switch {
+	case changed && mut.DryRun():
+		fmt.Printf("%s %s would be updated (dry-run)\n",
+			style.BlueStyle.Render("🪶 Tern setup:"), name)
 	case changed:
-		fmt.Printf("%s grabbed %s -> %s\n",
-			style.GreenStyle.Render("🪶 Tern setup:"), shortenPath(live), shortenPath(overlay))
-	case verboseFlag:
-		fmt.Printf("  %s %s already up to date\n",
-			style.SubtleStyle.Render("✓"), shortenPath(overlay))
+		fmt.Printf("%s %s updated\n",
+			style.GreenStyle.Render("🪶 Tern setup:"), name)
+	default:
+		fmt.Printf("%s %s up to date\n",
+			style.BlueStyle.Render("🪶 Tern setup:"), name)
 	}
 }
 
