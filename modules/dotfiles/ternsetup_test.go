@@ -3,6 +3,7 @@ package dotfiles
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,6 +21,7 @@ func ternTestEntry(t *testing.T, liveContent string) TernSetupEntry {
 		"darwinRepo": filepath.Join(dir, "home", "Library", "Application Support", "Tern", "settings.json"),
 		"linuxLive":  filepath.Join(dir, "live", "config", "tern", "settings.json"),
 		"darwinLive": filepath.Join(dir, "live", "Library", "Application Support", "Tern", "settings.json"),
+		"state":      filepath.Join(dir, "state", "tern-sync.json"),
 	}
 	require.NoError(t, os.MkdirAll(filepath.Dir(paths["overlay"]), 0o755))
 	require.NoError(t, os.WriteFile(paths["overlay"], []byte("// header\n{\n  \"theme\": \"System\"\n}\n"), 0o644))
@@ -37,6 +39,7 @@ func ternTestEntry(t *testing.T, liveContent string) TernSetupEntry {
 		DarwinRepo: paths["darwinRepo"],
 		LinuxLive:  paths["linuxLive"],
 		DarwinLive: paths["darwinLive"],
+		State:      paths["state"],
 	}
 }
 
@@ -97,6 +100,64 @@ func TestApplyTernSettingsSetup_DryRunWritesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(beforeOverlay), string(afterOverlay))
 	assert.Equal(t, string(beforeRepo), string(afterRepo))
+}
+
+func TestApplyTernSettingsSetup_PullsAndPushesThreeWay(t *testing.T) {
+	entry := ternTestEntry(t, "")
+
+	// Seed the sync state from an initial push.
+	require.NoError(t, applyTernSettingsSetup(entry, true))
+	_, err := os.Stat(entry.State)
+	require.NoError(t, err)
+
+	// Tern edits the Linux repo copy: the change must be pulled into the
+	// overlay and pushed to the other platform too.
+	require.NoError(t, os.WriteFile(entry.LinuxRepo, []byte(`{"theme":"light","platform_only":true,"linux_key":1}`), 0o644))
+	require.NoError(t, applyTernSettingsSetup(entry, true))
+
+	overlay, err := os.ReadFile(entry.Overlay)
+	require.NoError(t, err)
+	assert.Contains(t, string(overlay), "// header")
+	assert.Contains(t, string(overlay), `"theme": "light"`)
+	assert.Contains(t, string(overlay), `"linux_key": 1`)
+
+	for _, repo := range []string{entry.LinuxRepo, entry.DarwinRepo} {
+		got, err := os.ReadFile(repo)
+		require.NoError(t, err)
+		assert.Contains(t, string(got), `"theme": "light"`)
+		assert.Contains(t, string(got), `"linux_key": 1`)
+	}
+
+	// An overlay edit with no Tern-side change is not reverted, and it is
+	// pushed out to both platforms.
+	overlayEdit := strings.Replace(string(overlay), `"theme": "light"`, `"theme": "solarized"`, 1)
+	require.NoError(t, os.WriteFile(entry.Overlay, []byte(overlayEdit), 0o644))
+	require.NoError(t, applyTernSettingsSetup(entry, true))
+
+	for _, repo := range []string{entry.LinuxRepo, entry.DarwinRepo} {
+		got, err := os.ReadFile(repo)
+		require.NoError(t, err)
+		assert.Contains(t, string(got), `"theme": "solarized"`)
+	}
+
+	// Conflict: both overlay and a platform edit the same key to different
+	// values; the overlay override wins.
+	require.NoError(t, os.WriteFile(entry.Overlay, []byte(`{
+  "theme": "override",
+  "platform_only": true,
+  "linux_key": 1
+}`), 0o644))
+	require.NoError(t, os.WriteFile(entry.LinuxRepo, []byte(`{"theme":"from-tern","platform_only":true,"linux_key":1}`), 0o644))
+	require.NoError(t, applyTernSettingsSetup(entry, true))
+
+	overlay, err = os.ReadFile(entry.Overlay)
+	require.NoError(t, err)
+	assert.Contains(t, string(overlay), `"theme": "override"`)
+	for _, repo := range []string{entry.LinuxRepo, entry.DarwinRepo} {
+		got, err := os.ReadFile(repo)
+		require.NoError(t, err)
+		assert.Contains(t, string(got), `"theme": "override"`)
+	}
 }
 
 func TestParseConfig_TernSettingsSetup(t *testing.T) {

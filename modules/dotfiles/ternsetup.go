@@ -1,8 +1,10 @@
 package dotfiles
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 
 	"github.com/yurifrl/cly/internal/jsonmerge"
@@ -11,18 +13,22 @@ import (
 )
 
 // TernSetupEntry models a `@tern-settings-setup` directive. The shared
-// overlay lives in home/.tern/settings.jsonc, is merged into both platform
-// settings files, and the live file matching the current OS is symlinked to
-// the repo copy (the mapping is injected into cfg.Mappings at parse time so
-// the lock and status keep tracking it).
+// overlay lives in home/.tern/settings.jsonc: it absorbs changes from real
+// (non-symlink) live files and from the per-platform repo files, then is
+// merged into both platform settings files, and the live file matching the
+// current OS is symlinked to the repo copy (the mapping is injected into
+// cfg.Mappings at parse time so the lock and status keep tracking it).
 type TernSetupEntry struct {
 	Overlay    string
 	LinuxRepo  string
 	DarwinRepo string
 	LinuxLive  string
 	DarwinLive string
-	LineNum    int
-	Gate       string
+	// State stores the per-platform base documents from the last successful
+	// sync so pull can tell Tern-side edits from the overlay's own changes.
+	State   string
+	LineNum int
+	Gate    string
 }
 
 const ternSetupDirective = "@tern-settings-setup"
@@ -31,17 +37,28 @@ const ternSetupDirective = "@tern-settings-setup"
 // branches can be exercised on one machine.
 var ternSetupGOOS = runtime.GOOS
 
+func ternSetupStatePath(overlay string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(overlay))
+	return filepath.Join(home, ".local", "state", "cly", "tern-settings", fmt.Sprintf("%x.json", sum[:8]))
+}
+
 func parseTernSetupLine(cfg *Config, line string, lineNum int, baseDir string) error {
 	if line != ternSetupDirective {
 		return fmt.Errorf("%s takes no arguments", ternSetupDirective)
 	}
 
+	overlay := resolvePath("home/.tern/settings.jsonc", baseDir)
 	entry := TernSetupEntry{
-		Overlay:    resolvePath("home/.tern/settings.jsonc", baseDir),
+		Overlay:    overlay,
 		LinuxRepo:  resolvePath("home/.config/tern/settings.json", baseDir),
 		DarwinRepo: resolvePath("home/Library/Application Support/Tern/settings.json", baseDir),
 		LinuxLive:  expandTilde("~/.config/tern/settings.json"),
 		DarwinLive: expandTilde("~/Library/Application Support/Tern/settings.json"),
+		State:      ternSetupStatePath(overlay),
 		LineNum:    lineNum,
 	}
 
@@ -75,8 +92,8 @@ func ApplyTernSettingsSetup(cfg *Config, failFast bool) error {
 }
 
 func applyTernSettingsSetup(entry TernSetupEntry, failFast bool) error {
-	// Live files that are not symlinks yet hold real settings: absorb them
-	// into the shared JSONC overlay before it is merged into both platforms.
+	// Step 1: live files that are not symlinks yet hold real settings: absorb
+	// them into the shared JSONC overlay before pulling from the repo copies.
 	overlayChanged := false
 	for _, live := range []string{entry.LinuxLive, entry.DarwinLive} {
 		info, err := os.Lstat(live)
@@ -109,10 +126,34 @@ func applyTernSettingsSetup(entry TernSetupEntry, failFast bool) error {
 			printTernGrab(live, entry.Overlay)
 		}
 	}
+
+	// Step 2: pull changes Tern made to either repo settings file back into
+	// the overlay, using the last synced copies as the base (overlay edits win
+	// when both sides changed the same key).
+	repoSources := []string{entry.LinuxRepo, entry.DarwinRepo}
+	pullRes, err := jsonmerge.PullSourceChanges(entry.Overlay, entry.State, repoSources, jsonmerge.PullOptions{
+		DryRun:                  mut.DryRun(),
+		PreserveLeadingComments: true,
+	})
+	if err != nil {
+		if failFast {
+			return fmt.Errorf("tern setup: pull: %w", err)
+		}
+		fmt.Printf("  %s tern setup: pull: %v\n", style.RedStyle.Render("❌"), err)
+		return nil
+	}
+	if pullRes.OverlayChanged {
+		overlayChanged = true
+	}
+	for _, src := range pullRes.Absorbed {
+		printTernPull(src, entry.Overlay)
+	}
 	printTernOverlay(entry.Overlay, overlayChanged)
 
-	// Both platform copies get the shared overlay regardless of current OS.
-	for _, repo := range []string{entry.LinuxRepo, entry.DarwinRepo} {
+	// Step 3: push the overlay to both platform copies regardless of current
+	// OS, then record their synced content as the next pull base.
+	var synced []string
+	for _, repo := range repoSources {
 		changed, err := jsonmerge.MergeFilesWithOptions(entry.Overlay, repo, jsonmerge.MergeOptions{DryRun: mut.DryRun()})
 		if err != nil {
 			if failFast {
@@ -121,7 +162,16 @@ func applyTernSettingsSetup(entry TernSetupEntry, failFast bool) error {
 			fmt.Printf("  %s tern setup: merge %s: %v\n", style.RedStyle.Render("❌"), shortenPath(repo), err)
 			continue
 		}
+		synced = append(synced, repo)
 		printTernMerge(entry.Overlay, repo, changed)
+	}
+	if !mut.DryRun() && len(synced) > 0 {
+		if err := jsonmerge.RecordSourceStates(entry.State, synced); err != nil {
+			if failFast {
+				return fmt.Errorf("tern setup: record sync state: %w", err)
+			}
+			fmt.Printf("  %s tern setup: record sync state: %v\n", style.RedStyle.Render("❌"), err)
+		}
 	}
 	return nil
 }
@@ -158,6 +208,16 @@ func printTernGrab(live, overlay string) {
 	}
 	fmt.Printf("%s grabbed %s -> %s\n",
 		style.GreenStyle.Render("🪶 Tern setup:"), shortenPath(live), shortenPath(overlay))
+}
+
+func printTernPull(src, overlay string) {
+	if mut.DryRun() {
+		fmt.Printf("%s pulled %s -> %s (dry-run)\n",
+			style.BlueStyle.Render("🪶 Tern setup:"), shortenPath(src), shortenPath(overlay))
+		return
+	}
+	fmt.Printf("%s pulled %s -> %s\n",
+		style.GreenStyle.Render("🪶 Tern setup:"), shortenPath(src), shortenPath(overlay))
 }
 
 func printTernOverlay(overlay string, changed bool) {
