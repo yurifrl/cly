@@ -49,11 +49,38 @@ func expectedDestTarget(source string) string {
 		}
 		if filepath.IsAbs(target) {
 			cur = filepath.Clean(target)
-		} else {
-			cur = filepath.Clean(filepath.Join(filepath.Dir(cur), target))
+			continue
 		}
+		// Resolve relative targets the way the kernel would: through the
+		// physical directory holding the link. Joining against the logical
+		// directory breaks when an ancestor (e.g. a globbed `foo/` that is
+		// itself a symlink) is a symlink, because filepath.Join cleans away
+		// `..` before the symlink is followed. Prefer the logical spelling
+		// when both paths reach the same file, so configured prefixes survive.
+		linkDir := filepath.Dir(cur)
+		logicalNext := filepath.Join(linkDir, target)
+		next := logicalNext
+		if realDir, derr := filepath.EvalSymlinks(linkDir); derr == nil {
+			physicalNext := filepath.Join(realDir, target)
+			if !sameFile(logicalNext, physicalNext) {
+				next = physicalNext
+			}
+		}
+		cur = next
 	}
 	return cur
+}
+
+func sameFile(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
 }
 
 func CreateSymlink(m Mapping) LinkResult {

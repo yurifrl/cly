@@ -111,6 +111,33 @@ func TestCreateSymlink(t *testing.T) {
 		assert.Equal(t, realSource, link)
 	})
 
+	t.Run("resolves relative source symlink through symlinked directory", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		realDir := filepath.Join(tmpDir, "other", "realdir")
+		require.NoError(t, os.MkdirAll(realDir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "other", "sibling"), []byte("sib"), 0644))
+		require.NoError(t, os.Symlink("../sibling", filepath.Join(realDir, "rel")))
+		linksDir := filepath.Join(tmpDir, "links")
+		require.NoError(t, os.MkdirAll(linksDir, 0755))
+		require.NoError(t, os.Symlink("../other/realdir", filepath.Join(linksDir, "foo")))
+
+		source := filepath.Join(linksDir, "foo", "rel")
+		dest := filepath.Join(tmpDir, "dest")
+		mapping := Mapping{Source: source, Destination: dest, IsDir: false}
+		result := CreateSymlink(mapping)
+
+		assert.Equal(t, StateLinked, result.State)
+		link, err := os.Readlink(dest)
+		require.NoError(t, err)
+		want, err := filepath.EvalSymlinks(filepath.Join(tmpDir, "other", "sibling"))
+		require.NoError(t, err)
+		got, err := filepath.EvalSymlinks(link)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		_, err = os.Stat(dest)
+		assert.NoError(t, err)
+	})
+
 	t.Run("replaces dest symlink pointing at the link name", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		realSource := filepath.Join(tmpDir, "real.txt")
