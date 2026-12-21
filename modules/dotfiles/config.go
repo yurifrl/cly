@@ -24,6 +24,7 @@ type Mapping struct {
 	// ViaTernSetup marks the symlink mapping injected by @tern-settings-setup
 	// so its log line uses the Tern setup emoji and names the detected OS.
 	ViaTernSetup bool
+	Formatters   []string
 }
 
 // CacheEntry models a single `@exec` directive. The whole rest-of-line
@@ -313,13 +314,22 @@ func ParseMapping(line string) (Mapping, error) {
 }
 
 func parseMappingLine(cfg *Config, line string, lineNum int, baseDir string) error {
-	parts := strings.Split(line, "->")
+	parts := strings.SplitN(line, "->", 2)
 	if len(parts) != 2 {
 		return fmt.Errorf("invalid format, expected 'source -> destination'")
 	}
 
 	source := strings.TrimSpace(parts[0])
-	destination := strings.TrimSpace(parts[1])
+	destinationAndPipeline := strings.Split(parts[1], "|")
+	destination := strings.TrimSpace(destinationAndPipeline[0])
+	formatters := make([]string, 0, len(destinationAndPipeline)-1)
+	for _, segment := range destinationAndPipeline[1:] {
+		formatter := strings.TrimSpace(segment)
+		if formatter != "template" {
+			return fmt.Errorf("unknown mapping formatter %q", formatter)
+		}
+		formatters = append(formatters, formatter)
+	}
 
 	if source == "" || destination == "" {
 		return fmt.Errorf("source or destination is empty")
@@ -336,6 +346,9 @@ func parseMappingLine(cfg *Config, line string, lineNum int, baseDir string) err
 
 	// Glob support: ./path/* -> ~/dest/ expands to individual file symlinks
 	if strings.Contains(source, "*") {
+		if len(formatters) > 0 {
+			return fmt.Errorf("mapping formatters cannot be used with glob sources")
+		}
 		matches, err := filepath.Glob(source)
 		if err != nil {
 			return fmt.Errorf("invalid glob pattern: %w", err)
@@ -363,6 +376,7 @@ func parseMappingLine(cfg *Config, line string, lineNum int, baseDir string) err
 		Destination: destination,
 		IsDir:       isDir,
 		LineNum:     lineNum,
+		Formatters:  formatters,
 	})
 
 	return nil

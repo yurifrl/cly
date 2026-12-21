@@ -47,6 +47,7 @@ Config syntax (dotfiles.conf):
   @op account=x op://vault/item/field -> ~/d         1Password read secret (-o flag)
   @op account=x op://vault/item/field -> ~/key | format-ssh @target os=linux
                                                        format output (private mode 0600 + derived .pub)
+  ./template -> ~/output | template     replace {{path}} placeholders with file contents
   .jsonc -> .json                       comments stripped; ${VAR} env vars expanded, bare $VAR kept
 
 Per-line gating: append @target to any directive to skip it unless this machine
@@ -146,6 +147,11 @@ func runEval(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid mapping: %w", err)
 	}
 
+	if IsTemplate(m) {
+		result := RenderTemplate(m)
+		printResult(m, result)
+		return nil
+	}
 	if IsJsoncToJson(m) {
 		result := CopyJsoncToJson(m)
 		printJsoncResult(m, result)
@@ -282,7 +288,10 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	for _, m := range cfg.Mappings {
 		var result LinkResult
-		if IsJsoncToJson(m) {
+		if IsTemplate(m) {
+			result = RenderTemplate(m)
+			printTemplateResult(m, result)
+		} else if IsJsoncToJson(m) {
 			result = CopyJsoncToJson(m)
 			printJsoncResult(m, result)
 		} else {
@@ -401,8 +410,16 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Dotfiles: %s\n\n", strings.Join(applied, ", "))
 
 	for _, m := range cfg.Mappings {
-		result := CheckStatus(m)
-		printStatusResult(m, result)
+		if IsTemplate(m) {
+			result := LinkResult{Mapping: m, State: StateConflict}
+			if templateContentMatches(m) {
+				result.State = StateLinked
+			}
+			printTemplateStatus(m, result)
+		} else {
+			result := CheckStatus(m)
+			printStatusResult(m, result)
+		}
 	}
 
 	if len(cfg.InstallCommands) > 0 {
@@ -480,6 +497,22 @@ func printResult(m Mapping, r LinkResult) {
 			style.RedStyle.Render("❌ Error:"),
 			r.Error)
 	}
+}
+
+func printTemplateResult(m Mapping, r LinkResult) {
+	if r.State == StateLinked {
+		fmt.Printf("%s %s -> %s\n", style.GreenStyle.Render("✅ Rendered:"), shortenPath(m.Source), shortenPath(m.Destination))
+		return
+	}
+	printResult(m, r)
+}
+
+func printTemplateStatus(m Mapping, r LinkResult) {
+	if r.State == StateLinked {
+		fmt.Printf("%s %-40s → %s\n", style.GreenStyle.Render("✓"), shortenPath(m.Destination), shortenPath(m.Source))
+		return
+	}
+	printStatusResult(m, r)
 }
 
 func printJsoncResult(m Mapping, r LinkResult) {

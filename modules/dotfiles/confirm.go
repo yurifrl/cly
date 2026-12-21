@@ -65,6 +65,9 @@ func planBackups(cfg *Config, oldLock *DotfilesLock) []backupPlan {
 				continue
 			}
 		}
+		if IsTemplate(m) && templateContentMatches(m) {
+			continue
+		}
 		target, err := PlanBackupTarget(m.Destination)
 		if err != nil || target == "" {
 			continue
