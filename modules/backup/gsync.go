@@ -52,6 +52,7 @@ func RegisterGsync(parent *cobra.Command) {
 			"of {source_dir, prefix} sources, each uploaded under its prefix. `cly gsync targets` lists every " +
 			"configured target with its bucket and sources. Without a terminal " +
 			"(scheduled or piped) it runs headless, prints a one-line summary, and exits non-zero on upload errors. " +
+			"Unchanged files are detected from a local manifest, rebuilt from a bucket listing when missing. " +
 			"Use `cly gsync status` for run history.",
 		Args: cobra.MaximumNArgs(1),
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
@@ -362,6 +363,17 @@ func runGsync(cmd *cobra.Command, args []string) error {
 
 	account := adcAccount()
 
+	mpath, err := manifestPath(bucket)
+	if err != nil {
+		return err
+	}
+	man, err := loadManifest(mpath, func() (map[string]manifestEntry, error) {
+		return listBucket(ctx, client.Bucket(bucket))
+	})
+	if err != nil {
+		return err
+	}
+
 	mode := "interactive"
 	if headless {
 		mode = "headless"
@@ -374,8 +386,10 @@ func runGsync(cmd *cobra.Command, args []string) error {
 	p := tea.NewProgram(m, opts...)
 	start := time.Now()
 	summary := &syncSummary{target: target, folders: folderCount}
-	go orchestrate(ctx, p, client, bucket, plans, gsyncJobs, headless, summary)
+	go orchestrate(ctx, p, client, bucket, man, plans, gsyncJobs, headless, summary)
 	_, runErr := p.Run()
+	// Saved even after a failed or quit run: it only holds completed uploads.
+	saveErr := man.save()
 	summary.seconds = time.Since(start).Seconds()
 	appendHistory(historyEntry{
 		Time: time.Now(), Target: target, Bucket: bucket,
@@ -385,6 +399,9 @@ func runGsync(cmd *cobra.Command, args []string) error {
 	})
 	if runErr != nil {
 		return runErr
+	}
+	if saveErr != nil {
+		return fmt.Errorf("save manifest: %w", saveErr)
 	}
 	if headless {
 		fmt.Printf("gsync %s -> gs://%s: %d source(s), %d folder(s): %d uploaded, %d skipped, %d errors; report: %s\n",
@@ -635,7 +652,7 @@ type folderJob struct {
 	display string
 }
 
-func orchestrate(ctx context.Context, p *tea.Program, client *storage.Client, bucket string, plans []sourcePlan, jobs int, quitWhenDone bool, summary *syncSummary) {
+func orchestrate(ctx context.Context, p *tea.Program, client *storage.Client, bucket string, man *manifest, plans []sourcePlan, jobs int, quitWhenDone bool, summary *syncSummary) {
 	re := ignoreRegexp()
 	bkt := client.Bucket(bucket)
 	sem := make(chan struct{}, jobs)
@@ -660,7 +677,7 @@ func orchestrate(ctx context.Context, p *tea.Program, client *storage.Client, bu
 			defer func() { <-sem }()
 
 			p.Send(folderStartMsg(idx))
-			res := syncFolder(ctx, p, idx, bkt, job.src.dir, job.folder, re, job.src.prefix)
+			res := syncFolder(ctx, p, idx, bkt, man, job.src.dir, job.folder, re, job.src.prefix)
 			res.name = job.display
 			results[idx] = res
 			p.Send(folderDoneMsg{idx: idx, err: res.hadErr})
@@ -688,7 +705,7 @@ type uploadJob struct {
 // syncFolder walks one top-level folder, applies exclusions, then uploads
 // changed files to GCS using a small worker pool. Objects are written under
 // the source's prefix (bucket root when empty).
-func syncFolder(ctx context.Context, p *tea.Program, idx int, bkt *storage.BucketHandle, workdir, folder string, re *regexp.Regexp, prefix string) folderResult {
+func syncFolder(ctx context.Context, p *tea.Program, idx int, bkt *storage.BucketHandle, man *manifest, workdir, folder string, re *regexp.Regexp, prefix string) folderResult {
 	res := folderResult{}
 	src := filepath.Join(workdir, folder)
 
@@ -737,17 +754,17 @@ func syncFolder(ctx context.Context, p *tea.Program, idx int, bkt *storage.Bucke
 			wsem <- struct{}{}
 			defer func() { <-wsem }()
 
-			obj := bkt.Object(objectName(prefix, j.rel))
+			name := objectName(prefix, j.rel)
 			display := strings.TrimPrefix(j.rel, folder+"/")
 
-			if !needsUpload(ctx, obj, j.info) {
+			if !man.needsUpload(name, j.info) {
 				mu.Lock()
 				res.skipped++
 				mu.Unlock()
 				p.Send(folderLineMsg{idx: idx, op: opSkipped})
 				return
 			}
-			if err := uploadFile(ctx, obj, j.path, j.info); err != nil {
+			if err := uploadFile(ctx, bkt.Object(name), j.path, j.info); err != nil {
 				mu.Lock()
 				res.errors++
 				res.hadErr = true
@@ -758,6 +775,7 @@ func syncFolder(ctx context.Context, p *tea.Program, idx int, bkt *storage.Bucke
 				p.Send(folderLineMsg{idx: idx, op: opError})
 				return
 			}
+			man.record(name, j.info)
 			mu.Lock()
 			res.uploaded++
 			mu.Unlock()
@@ -766,27 +784,6 @@ func syncFolder(ctx context.Context, p *tea.Program, idx int, bkt *storage.Bucke
 	}
 	wg.Wait()
 	return res
-}
-
-// needsUpload reports whether the local file differs from the stored object,
-// comparing size and mtime (rsync-style; interops with gsutil's mtime key).
-func needsUpload(ctx context.Context, obj *storage.ObjectHandle, info fs.FileInfo) bool {
-	attrs, err := obj.Attrs(ctx)
-	if errors.Is(err, storage.ErrObjectNotExist) {
-		return true
-	}
-	if err != nil {
-		return true // on any lookup error, attempt the upload
-	}
-	if attrs.Size != info.Size() {
-		return true
-	}
-	if m := attrs.Metadata[mtimeKey]; m != "" {
-		if sec, e := strconv.ParseInt(m, 10, 64); e == nil {
-			return sec != info.ModTime().Unix()
-		}
-	}
-	return false // same size, no usable mtime -> treat as up-to-date
 }
 
 func uploadFile(ctx context.Context, obj *storage.ObjectHandle, path string, info fs.FileInfo) error {
@@ -1158,7 +1155,7 @@ func (m gsyncModel) View() tea.View {
 		gsNameDim.Render(elapsed(m.startedAt)))
 
 	classA := m.totalUp
-	classB := processed // one Attrs lookup per processed file
+	classB := 0 // unchanged files are checked against the local manifest
 	opCost := float64(classA)*costClassA + float64(classB)*costClassB
 	uploadedGB := float64(m.totalBytes) / (1 << 30)
 	costLine := gsNameDim.Render(fmt.Sprintf("%s up · ~$%.4f ops · +$%.4f/mo storage",

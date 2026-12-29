@@ -36,6 +36,11 @@ cly gsync sessions   # sync a named target from modules.backup.targets
 cly gsync status     # list data from previous runs (per-target summary, --json)
 ```
 
+Unchanged files are detected from a local manifest
+(`~/.local/state/cly/gsync/manifest-<bucket>.json`), not by reading each object,
+which is expensive on cold storage classes. A missing manifest is rebuilt from a
+bucket listing. Delete it after removing objects from the bucket by hand.
+
 Named targets are configured in `~/.config/cly/config.yaml` and can have any
 number of sources; each source uploads under its `prefix` in the bucket:
 
