@@ -23,7 +23,7 @@ func TestLoad_WithSecrets(t *testing.T) {
 	// Create mock op binary
 	tmpDir := t.TempDir()
 	mockOpPath := filepath.Join(tmpDir, "op")
-	script := `#!/bin/bash
+	script := `#!/usr/bin/env bash
 if [[ "$2" == "op://test/backup/token" ]]; then
     echo "backup-token-123"
     exit 0
@@ -94,7 +94,7 @@ func TestLoad_SecretResolutionFailure(t *testing.T) {
 	// Create mock op binary that always fails
 	tmpDir := t.TempDir()
 	mockOpPath := filepath.Join(tmpDir, "op")
-	script := `#!/bin/bash
+	script := `#!/usr/bin/env bash
 echo "secret not found" >&2
 exit 1
 `

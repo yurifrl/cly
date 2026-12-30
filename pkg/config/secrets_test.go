@@ -33,7 +33,7 @@ func setupMockOpCLI(t *testing.T) string {
 	tmpDir := t.TempDir()
 	mockOpPath := filepath.Join(tmpDir, "op")
 
-	script := `#!/bin/bash
+	script := `#!/usr/bin/env bash
 if [[ "$2" == "op://test/item/password" ]]; then
     echo "secret123"
     exit 0
