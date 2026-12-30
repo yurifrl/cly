@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -112,6 +113,13 @@ func (c *Catalog) loadFile(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
+	}
+
+	// The catalog is shared between machines with different home directories and
+	// most targets copy its strings verbatim, so expand ${HOME} here. Only HOME:
+	// other ${VAR}s are often secrets that must not land in generated files.
+	if home, err := os.UserHomeDir(); err == nil {
+		data = bytes.ReplaceAll(data, []byte("${HOME}"), []byte(home))
 	}
 
 	mcps, err := ParseMCPFile(path, data)

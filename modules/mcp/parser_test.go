@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -110,4 +112,21 @@ server2:
 	require.NoError(t, err)
 	assert.Len(t, mcps, 2)
 	assert.Equal(t, "npx", mcps["server1"].Command)
+}
+
+func TestLoadCatalog_ExpandsOnlyHome(t *testing.T) {
+	t.Setenv("HOME", "/home/someone")
+	t.Setenv("SECRET", "do-not-write-me")
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "mcps"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "mcps", "a.json"),
+		[]byte(`{"srv": {"command": "run", "args": ["${HOME}/dir"], "env": {"KEY": "${SECRET}"}}}`), 0o644))
+
+	cat, err := LoadCatalog(dir)
+
+	require.NoError(t, err)
+	srv, ok := cat.Get("srv")
+	require.True(t, ok)
+	assert.Equal(t, []string{"/home/someone/dir"}, srv.Args)
+	assert.Equal(t, "${SECRET}", srv.Env["KEY"])
 }
