@@ -13,6 +13,7 @@ import (
 	"github.com/yurifrl/cly/pkg/ai"
 	"github.com/yurifrl/cly/pkg/config"
 	"github.com/yurifrl/cly/pkg/gitsync"
+	"github.com/yurifrl/cly/pkg/llm"
 	"github.com/yurifrl/cly/pkg/style"
 )
 
@@ -53,6 +54,8 @@ func runPipeline(cmd *cobra.Command, opts pipelineOpts) error {
 	if _, err := exec.LookPath("git"); err != nil {
 		return fmt.Errorf("git not found in PATH — install git first")
 	}
+	commandRoot = repoRoot()
+	defer func() { commandRoot = "" }()
 
 	// Only the outer invocation owns synchronization. Children make ordinary
 	// local commits, and a failed remote must never block those commits.
@@ -216,34 +219,18 @@ func commitLocal(opts pipelineOpts, strategy string) error {
 		}
 	}
 
+	// An automatic pointer-only commit can reuse the child commit subjects.
+	// Keep interactive revisions and explicit planner instructions on the AI path.
+	reuseSubjects := opts.Yes && strategy == StrategyFile && !opts.Sync && !opts.NoSubmodule &&
+		customPrompt == "" && opts.Planner == "" && !opts.NoJev && cs.onlySubmoduleUpdates()
 	var indexTree string
-	if opts.Sync || opts.NoSubmodule {
+	if opts.Sync || opts.NoSubmodule || reuseSubjects {
 		indexTree, err = gitOutput("write-tree")
 		if err != nil {
 			return fmt.Errorf("snapshot staged files: %w", err)
 		}
 	}
 
-	// Initialize AI only for actual changes. A retry with a clean checkout
-	// needs neither a new commit nor a reachable AI provider.
-	client, err := ai.NewClientWith(ai.LookupModuleOverride("git-commits"))
-	if err != nil {
-		return fmt.Errorf("failed to create AI client: %w\nCheck the configured AI providers and their credentials", err)
-	}
-	fmt.Printf("⏳ Analyzing changes... (AI: %s)\n", activeLLMSummary())
-
-	// Step 2: Batch
-	var batches []Batch
-	if strategy == StrategyLine {
-		batches = BuildLineBatches(cs, batchSize)
-	} else {
-		batches = BuildBatches(cs, batchSize)
-	}
-	if len(batches) > 1 {
-		fmt.Printf("   Split into %d batches\n", len(batches))
-	}
-
-	// Step 3: Plan via LLM (with revision loop)
 	ctx := context.Background()
 	planCfg := PlannerConfig{
 		Timeout:      timeout,
@@ -267,20 +254,53 @@ func commitLocal(opts pipelineOpts, strategy string) error {
 		return fmt.Errorf("planner %q works on whole files — use --strategy file", PlannerJev)
 	}
 
+	var raw *RawPlan
+	var client llm.Client
+	var batches []Batch
+	if reuseSubjects {
+		paths := make([]string, len(cs.Files))
+		group := RawGroup{Type: "chore"}
+		for i, f := range cs.Files {
+			paths[i] = f.Path
+			group.Items = append(group.Items, RawItem{File: f.Path})
+		}
+		group.Title, group.Body, err = gitsync.SubmoduleMessage(repoRoot(), paths)
+		if err != nil {
+			return fmt.Errorf("summarize staged submodules: %w", err)
+		}
+		fmt.Println("[cly] Reusing submodule commit subjects")
+		raw = &RawPlan{Groups: []RawGroup{group}}
+	} else {
+		client, err = ai.NewClientWith(ai.LookupModuleOverride("git-commits"))
+		if err != nil {
+			return fmt.Errorf("failed to create AI client: %w\nCheck the configured AI providers and their credentials", err)
+		}
+		fmt.Printf("⏳ Analyzing changes... (AI: %s)\n", activeLLMSummary())
+		// Jev works directly on files. Only the chat planner consumes batches.
+		if plannerMode == PlannerChat {
+			if strategy == StrategyLine {
+				batches = BuildLineBatches(cs, batchSize)
+			} else {
+				batches = BuildBatches(cs, batchSize)
+			}
+			if len(batches) > 1 {
+				fmt.Printf("   Split into %d batches\n", len(batches))
+			}
+		}
+	}
+
 	var plan *CommitPlan
 	for {
-		fmt.Println(style.BlueStyle.Render(fmt.Sprintf("🤖 Planning split (planner: %s)...", plannerMode)))
-
-		var raw *RawPlan
-		if plannerMode == PlannerJev {
+		if raw == nil {
+			fmt.Println(style.BlueStyle.Render(fmt.Sprintf("🤖 Planning split (planner: %s)...", plannerMode)))
+		}
+		if raw == nil && plannerMode == PlannerJev {
 			jevCfg := JevPlannerConfig{
 				Timeout:  timeout,
 				Feedback: planCfg.CustomPrompt,
 			}
 			p, err := PlanJev(ctx, cs.Files, jevCfg)
 			if err != nil {
-				// Every type: jev provider failed. There is no deterministic
-				// split — no AI means no work.
 				return fmt.Errorf("jev planning failed: %w", err)
 			}
 			if err := FillMessages(ctx, p, client, timeout, planCfg.CustomPrompt); err != nil {
@@ -341,6 +361,7 @@ func commitLocal(opts pipelineOpts, strategy string) error {
 			// Append the user's guidance and re-plan
 			fmt.Println()
 			planCfg.CustomPrompt = buildRevisionPrompt(planCfg.CustomPrompt, plan, result.Prompt)
+			raw = nil
 			continue
 		}
 	}

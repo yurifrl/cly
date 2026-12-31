@@ -243,7 +243,11 @@ func (w *Workspace) RecordLocal() error {
 	if _, err = w.root.git(args...); err != nil {
 		return err
 	}
-	if _, err = w.root.git("commit", "-m", "chore(submodules): record synchronized revisions"); err != nil {
+	title, body, err := SubmoduleMessage(w.root.dir, paths)
+	if err == nil {
+		_, err = w.root.git("commit", "-m", title, "-m", body)
+	}
+	if err != nil {
 		_, restoreErr := w.root.git(append([]string{"--literal-pathspecs", "restore", "--staged", "--"}, paths...)...)
 		return errors.Join(err, restoreErr)
 	}

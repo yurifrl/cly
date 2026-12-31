@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/yurifrl/cly/pkg/gitsync"
 	"github.com/yurifrl/cly/pkg/style"
@@ -54,7 +56,7 @@ func declaredSubmodules() ([]string, error) {
 			if !filepath.IsLocal(path) || filepath.Clean(path) == "." {
 				return nil, fmt.Errorf("invalid submodule path %q", path)
 			}
-			paths = append(paths, path)
+			paths = append(paths, filepath.Clean(path))
 		}
 	}
 	return paths, nil
@@ -70,8 +72,8 @@ func prepareSubmodules(opts pipelineOpts, workspace *gitsync.Workspace) error {
 		return err
 	}
 	root := repoRoot()
-	var dirty []string
-	var errs []error
+	var initialized []string
+	var inspectErr error
 	for _, path := range paths {
 		if workspace != nil && !workspace.Managed(path) {
 			continue
@@ -79,56 +81,130 @@ func prepareSubmodules(opts pipelineOpts, workspace *gitsync.Workspace) error {
 		dir := filepath.Join(root, path)
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 			if !os.IsNotExist(err) {
-				errs = append(errs, fmt.Errorf("inspect %s: %w", path, err))
+				inspectErr = errors.Join(inspectErr, fmt.Errorf("inspect %s: %w", path, err))
 			}
 			continue // not initialized
 		}
-		args := []string{"status", "--porcelain"}
+		initialized = append(initialized, path)
+	}
+
+	// Only the outer --yolo invocation can fan out. Child commands never
+	// receive --yolo, so recursion cannot multiply the concurrency limit.
+	parallel := opts.Push && opts.Yes && !opts.DryRun && !opts.JSON && independentSubmodules(root, initialized)
+	dirty := make([]string, len(initialized))
+	err = forSubmodules(initialized, parallel, func(i int, path string) error {
+		args := []string{"--no-optional-locks", "status", "--porcelain"}
 		if workspace != nil {
 			args = append(args, "--ignore-submodules=all")
 		}
 		status := exec.Command("git", args...)
-		status.Dir = dir
+		status.Dir = filepath.Join(root, path)
 		output, err := status.Output()
 		if err != nil {
-			errs = append(errs, fmt.Errorf("inspect %s: %w", path, gitCommandError(err)))
-			continue
+			return fmt.Errorf("inspect %s: %w", path, gitCommandError(err))
 		}
 		for line := range strings.SplitSeq(string(output), "\n") {
 			if len(line) >= 2 && (opts.All || (line[0] != ' ' && line[0] != '?')) {
-				dirty = append(dirty, path)
+				dirty[i] = path
 				break
 			}
 		}
-	}
+		return nil
+	})
+	inspectErr = errors.Join(inspectErr, err)
+	dirty = slices.DeleteFunc(dirty, func(path string) bool { return path == "" })
+	var commitErr error
 	if len(dirty) > 0 && (opts.Yes || confirmSubmoduleCommit(dirty)) {
-		for _, path := range dirty {
-			if err := commitSubmodule(path, opts); err != nil {
-				errs = append(errs, err)
-			}
+		exe, err := os.Executable()
+		if err != nil {
+			return errors.Join(inspectErr, fmt.Errorf("locate cly binary: %w", err))
 		}
+		commitErr = commitSubmodules(exe, dirty, opts, parallel && len(dirty) > 1)
 	}
 
 	// In managed workspaces RecordLocal owns every pin, including commits made
 	// independently of gc. A different checkout by itself is not a pin update.
-	if workspace == nil && !opts.DryRun && !opts.JSON && len(errs) == 0 {
-		for _, path := range paths {
-			cmd := exec.Command("git", "--literal-pathspecs", "diff", "--quiet", "--", path)
-			cmd.Dir = root
-			if _, err := cmd.Output(); err == nil {
-				continue
-			} else if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
-				errs = append(errs, fmt.Errorf("inspect submodule pointer %s: %w", path, gitCommandError(err)))
-				continue
-			}
-			if out, err := gitExec("--literal-pathspecs", "add", "--", path); err != nil {
-				errs = append(errs, fmt.Errorf("stage submodule %s: %s: %w", path, strings.TrimSpace(out), err))
-				continue
-			}
-			fmt.Println(style.SubtleStyle.Render(fmt.Sprintf("   staged submodule pointer: %s", path)))
+	if err := errors.Join(inspectErr, commitErr); err != nil {
+		return err
+	}
+	if workspace != nil || opts.DryRun || opts.JSON || len(paths) == 0 {
+		return nil
+	}
+	return stageSubmodulePointers(paths)
+}
+
+// Keep shared indexes and overlapping checkouts serial, including symlink
+// aliases and case variants on macOS.
+func independentSubmodules(root string, paths []string) bool {
+	if len(paths) < 2 {
+		return false
+	}
+	for _, key := range []string{"GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"} {
+		if os.Getenv(key) != "" {
+			return false
 		}
 	}
+	var seen []string
+	for _, path := range paths {
+		dir, err := filepath.EvalSymlinks(filepath.Join(root, path))
+		if err != nil {
+			return false
+		}
+		dir = strings.ToLower(dir) + string(filepath.Separator)
+		for _, other := range seen {
+			if strings.HasPrefix(dir, other) || strings.HasPrefix(other, dir) {
+				return false
+			}
+		}
+		seen = append(seen, dir)
+	}
+	return true
+}
+
+// Collect every error in declaration order, even when a sibling finishes first.
+func forSubmodules(paths []string, parallel bool, run func(int, string) error) error {
+	errs := make([]error, len(paths))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 2)
+	for i, path := range paths {
+		if !parallel {
+			errs[i] = run(i, path)
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			errs[i] = run(i, path)
+		})
+	}
+	wg.Wait()
 	return errors.Join(errs...)
+}
+
+func stageSubmodulePointers(paths []string) error {
+	// A stale declaration may match an ordinary file or directory. Only stage
+	// exact gitlinks, and keep unusual names intact through both commands.
+	args := []string{"--literal-pathspecs", "diff", "--raw", "-z", "--no-renames", "--"}
+	out, err := gitRawOutput(append(args, paths...)...)
+	if err != nil {
+		return fmt.Errorf("inspect submodule pointers: %w", err)
+	}
+	var pointers []string
+	for out != "" {
+		var meta, path string
+		meta, out, _ = strings.Cut(out, "\x00")
+		path, out, _ = strings.Cut(out, "\x00")
+		if strings.HasPrefix(meta, ":160000 160000 ") && slices.Contains(paths, path) {
+			pointers = append(pointers, path)
+		}
+	}
+	if err := stagePaths(pointers, "add"); err != nil {
+		return fmt.Errorf("stage submodule pointers: %w", err)
+	}
+	for _, path := range pointers {
+		fmt.Println(style.SubtleStyle.Render(fmt.Sprintf("   staged submodule pointer: %s", path)))
+	}
+	return nil
 }
 
 // confirmSubmoduleCommit asks the user whether to commit dirty submodules first.
@@ -151,12 +227,7 @@ func confirmSubmoduleCommit(paths []string) bool {
 
 // Child invocations only commit local files. The outer workspace coordinates
 // pins and remote operations after all local attempts have finished.
-func commitSubmodule(path string, opts pipelineOpts) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("locate cly binary: %w", err)
-	}
-	fmt.Println(style.BlueStyle.Render(fmt.Sprintf("📦 git-commits in submodule: %s", path)))
+func commitSubmodules(exe string, paths []string, opts pipelineOpts, parallel bool) error {
 	args := []string{"git-commits"}
 	if opts.DryRun || opts.JSON {
 		args = append(args, "--dry-run")
@@ -189,14 +260,31 @@ func commitSubmodule(path string, opts pipelineOpts) error {
 		args = append(args, "--prompt", opts.Prompt)
 	}
 
-	cmd := exec.Command(exe, args...)
-	cmd.Dir = filepath.Join(repoRoot(), path)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	var stderr bytes.Buffer
-	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("submodule %s: %s: %w", path, strings.TrimSpace(stderr.String()), err)
+	root := repoRoot()
+	logs := make([]struct{ stdout, stderr bytes.Buffer }, len(paths))
+	if parallel {
+		fmt.Printf("📦 Committing submodules in parallel: %s\n", strings.Join(paths, ", "))
 	}
-	return nil
+	err := forSubmodules(paths, parallel, func(i int, path string) error {
+		log := &logs[i]
+		cmd := exec.Command(exe, args...)
+		cmd.Dir = filepath.Join(root, path)
+		cmd.Stdout, cmd.Stderr = &log.stdout, &log.stderr
+		if !parallel {
+			cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
+			cmd.Stderr = io.MultiWriter(os.Stderr, &log.stderr)
+		}
+		fmt.Fprintln(cmd.Stdout, style.BlueStyle.Render(fmt.Sprintf("📦 git-commits in submodule: %s", path)))
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("submodule %s: %s: %w", path, strings.TrimSpace(log.stderr.String()), err)
+		}
+		return nil
+	})
+	if parallel {
+		for i := range logs {
+			logs[i].stdout.WriteTo(os.Stdout)
+			logs[i].stderr.WriteTo(os.Stderr)
+		}
+	}
+	return err
 }

@@ -1,7 +1,6 @@
 package gitcommits
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -90,12 +89,7 @@ func filterIgnored(cs *Changeset, patterns []string, preStaged map[string]bool) 
 	}
 	cs.Files = kept
 
-	for _, p := range removed {
-		if out, err := gitExec("restore", "--staged", "--", p); err != nil {
-			return removed, fmt.Errorf("git restore --staged %s failed: %s: %w", p, out, err)
-		}
-	}
-	return removed, nil
+	return removed, stagePaths(removed, "restore", "--staged")
 }
 
 // stagedFiles returns the set of paths currently staged (index vs HEAD).
@@ -105,8 +99,8 @@ func stagedFiles() (map[string]bool, error) {
 		return nil, err
 	}
 	set := make(map[string]bool)
-	for _, p := range strings.Split(out, "\x00") {
-		if p = strings.TrimSpace(p); p != "" {
+	for p := range strings.SplitSeq(out, "\x00") {
+		if p != "" {
 			set[p] = true
 		}
 	}

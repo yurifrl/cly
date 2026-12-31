@@ -92,35 +92,8 @@ func clearCommitIndex() error {
 }
 
 func executeGroup(group CommitGroup, noVerify bool, indexTree string) error {
-	// Stage files for this group
-	for _, f := range group.Files {
-		if indexTree != "" {
-			if err := stageSnapshot(f, indexTree); err != nil {
-				return err
-			}
-			continue
-		}
-		switch f.Status {
-		case StatusAdded, StatusModified:
-			if out, err := gitExec("add", "--", f.Path); err != nil {
-				return fmt.Errorf("git add %q: %s: %w", f.Path, strings.TrimSpace(out), err)
-			}
-		case StatusDeleted:
-			// --ignore-unmatch: the path may already be gone from the index
-			// because an earlier group replaced its parent with a symlink.
-			if out, err := gitExec("rm", "--cached", "--ignore-unmatch", "--", f.Path); err != nil {
-				return fmt.Errorf("git rm %q: %s: %w", f.Path, strings.TrimSpace(out), err)
-			}
-		case StatusRenamed:
-			if f.OldPath != "" {
-				if out, err := gitExec("rm", "--cached", "--ignore-unmatch", "--", f.OldPath); err != nil {
-					return fmt.Errorf("git rm %q: %s: %w", f.OldPath, strings.TrimSpace(out), err)
-				}
-			}
-			if out, err := gitExec("add", "--", f.Path); err != nil {
-				return fmt.Errorf("git add %q: %s: %w", f.Path, strings.TrimSpace(out), err)
-			}
-		}
+	if err := stageFiles(group.Files, indexTree); err != nil {
+		return err
 	}
 
 	// Nothing staged means the group's intent is already satisfied by an earlier
@@ -145,15 +118,40 @@ func executeGroup(group CommitGroup, noVerify bool, indexTree string) error {
 	return nil
 }
 
-// Never re-add a managed file from the working tree. Besides preserving
-// unstaged edits, this prevents a changed path from becoming a new gitlink.
-func stageSnapshot(f CommitFile, tree string) error {
-	args := []string{"--literal-pathspecs", "restore", "--staged", "--source=" + tree, "--", f.Path}
-	if f.OldPath != "" && f.OldPath != f.Path {
-		args = append(args, f.OldPath)
+// Keep the batch boundary at one commit, including both sides of a rename.
+func stageFiles(files []CommitFile, tree string) error {
+	var add, remove []string
+	for _, f := range files {
+		if f.Status == StatusDeleted {
+			remove = append(remove, f.Path)
+			continue
+		}
+		add = append(add, f.Path)
+		if f.OldPath != "" && f.OldPath != f.Path {
+			remove = append(remove, f.OldPath)
+		}
 	}
-	if out, err := gitExec(args...); err != nil {
-		return fmt.Errorf("stage %q: %s: %w", f.Path, strings.TrimSpace(out), err)
+	// Managed commits must use only reviewed content, even if a path has
+	// since become a gitlink or acquired additional unstaged edits.
+	if tree != "" {
+		return stagePaths(append(add, remove...), "restore", "--staged", "--source="+tree)
+	}
+	// A previous directory-to-symlink replacement can remove a child early.
+	if err := stagePaths(remove, "rm", "--cached", "--ignore-unmatch"); err != nil {
+		return err
+	}
+	return stagePaths(add, "add")
+}
+
+// Sending literal, NUL-delimited paths on stdin also avoids argv size limits.
+func stagePaths(paths []string, operation string, args ...string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	cmd := append([]string{"--literal-pathspecs", operation}, args...)
+	cmd = append(cmd, "--pathspec-from-file=-", "--pathspec-file-nul")
+	if out, err := gitExecInput(strings.Join(paths, "\x00")+"\x00", cmd...); err != nil {
+		return fmt.Errorf("git %s: %s: %w", operation, strings.TrimSpace(out), err)
 	}
 	return nil
 }

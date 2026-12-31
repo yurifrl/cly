@@ -386,47 +386,26 @@ func ExecuteLine(plan *CommitPlan, cs *Changeset, noVerify bool) ([]CommitResult
 
 func executeLineGroup(group CommitGroup, byPath map[string]*FileChange, noVerify bool, indexTree string) error {
 	for _, f := range group.Files {
-		switch {
-		case indexTree != "" && (f.WholeFile || f.Status == StatusDeleted):
-			if err := stageSnapshot(f, indexTree); err != nil {
+		if f.WholeFile || f.Status == StatusDeleted {
+			if err := stageFiles([]CommitFile{f}, indexTree); err != nil {
 				return err
 			}
-		case f.Status == StatusDeleted:
-			if out, err := gitExec("rm", "--cached", "--ignore-unmatch", "--", f.Path); err != nil {
-				return fmt.Errorf("git rm %q: %s: %w", f.Path, strings.TrimSpace(out), err)
-			}
+			continue
+		}
 
-		case f.Status == StatusRenamed && f.WholeFile:
-			if f.OldPath != "" {
-				if out, err := gitExec("rm", "--cached", "--ignore-unmatch", "--", f.OldPath); err != nil {
-					return fmt.Errorf("git rm %q: %s: %w", f.OldPath, strings.TrimSpace(out), err)
-				}
-			}
-			if out, err := gitExec("add", "--", f.Path); err != nil {
-				return fmt.Errorf("git add %q: %s: %w", f.Path, strings.TrimSpace(out), err)
-			}
+		// Partial file — build a patch from specific hunks and apply
+		fc := byPath[f.Path]
+		if fc == nil {
+			return fmt.Errorf("file %q not found in changeset", f.Path)
+		}
 
-		case f.WholeFile:
-			// Whole file — simple git add
-			if out, err := gitExec("add", "--", f.Path); err != nil {
-				return fmt.Errorf("git add %q: %s: %w", f.Path, strings.TrimSpace(out), err)
-			}
+		patch := buildHunkPatch(fc, f.HunkIDs)
+		if patch == "" {
+			continue
+		}
 
-		default:
-			// Partial file — build a patch from specific hunks and apply
-			fc := byPath[f.Path]
-			if fc == nil {
-				return fmt.Errorf("file %q not found in changeset", f.Path)
-			}
-
-			patch := buildHunkPatch(fc, f.HunkIDs)
-			if patch == "" {
-				continue
-			}
-
-			if err := applyPatch(patch); err != nil {
-				return fmt.Errorf("apply patch for %q hunks %v: %w", f.Path, f.HunkIDs, err)
-			}
+		if err := applyPatch(patch); err != nil {
+			return fmt.Errorf("apply patch for %q hunks %v: %w", f.Path, f.HunkIDs, err)
 		}
 	}
 

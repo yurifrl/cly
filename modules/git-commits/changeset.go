@@ -48,6 +48,20 @@ type Changeset struct {
 	Files []FileChange
 }
 
+// In a short submodule diff only a pointer update has an index header
+// ending in mode 160000. Additions, deletions and type changes stay on the
+// regular planner. SubmoduleMessage verifies the actual staged modes too.
+func (cs *Changeset) onlySubmoduleUpdates() bool {
+	for _, f := range cs.Files {
+		_, headers, _ := strings.Cut(f.Diff, "\n")
+		index, _, _ := strings.Cut(headers, "\n")
+		if f.Status != StatusModified || !strings.HasPrefix(index, "index ") || !strings.HasSuffix(index, " 160000") {
+			return false
+		}
+	}
+	return len(cs.Files) > 0
+}
+
 var errNoStagedChanges = errors.New("no staged changes found")
 
 // Preview may need git add to include untracked files. Use a private index
@@ -203,11 +217,10 @@ func pruneStaleStaged(cs *Changeset) []string {
 		}
 	}
 
-	restoreArgs := append([]string{"restore", "--staged", "--"}, stale...)
-	if out, err := gitExec(restoreArgs...); err != nil {
+	if err := stagePaths(stale, "restore", "--staged"); err != nil {
 		// Non-fatal: the plan below no longer includes these paths; report
 		// the index hiccup and keep going.
-		fmt.Printf("   %s\n", style.YellowStyle.Render(fmt.Sprintf("⚠️  stale index cleanup failed (%s): %v", strings.TrimSpace(out), err)))
+		fmt.Printf("   %s\n", style.YellowStyle.Render(fmt.Sprintf("⚠️  stale index cleanup failed: %v", err)))
 	}
 
 	kept := cs.Files[:0]
@@ -460,15 +473,20 @@ func parseRange(s string, start, lines *int) {
 	}
 }
 
-// repoRoot returns the absolute path of the git repository root.
-// Falls back to the current directory if git is unavailable.
+// Only the command entry point caches the root. Child invocations run in
+// separate processes, and callers outside a command can change directories.
+var commandRoot string
+
 func repoRoot() string {
+	if commandRoot != "" {
+		return commandRoot
+	}
 	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
 	out, err := cmd.Output()
 	if err != nil {
 		return "."
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSuffix(string(out), "\n")
 }
 
 // gitExec runs a git command from the repo root and returns stdout+stderr.
@@ -476,6 +494,10 @@ func repoRoot() string {
 // with exponential backoff so a stale or briefly-held lock doesn't fail the
 // whole commit pipeline mid-loop.
 func gitExec(args ...string) (string, error) {
+	return gitExecInput("", args...)
+}
+
+func gitExecInput(input string, args ...string) (string, error) {
 	const maxAttempts = 6
 	var (
 		out []byte
@@ -485,6 +507,9 @@ func gitExec(args ...string) (string, error) {
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = repoRoot()
+		if input != "" {
+			cmd.Stdin = strings.NewReader(input)
+		}
 		out, err = cmd.CombinedOutput()
 		if err == nil {
 			return string(out), nil

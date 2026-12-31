@@ -36,6 +36,74 @@ func newCommitRepo(t *testing.T) func(...string) string {
 	return git
 }
 
+func TestAutomaticSubmoduleCommitUsesStagedSubjects(t *testing.T) {
+	git := newCommitRepo(t)
+	paths := []string{"tools/cli", "tools/second child"}
+	for _, path := range paths {
+		git("init", "-b", "main", path)
+		git("-C", path, "commit", "--allow-empty", "-m", "old child commit")
+		git("update-index", "--add", "--cacheinfo", "160000", git("-C", path, "rev-parse", "HEAD"), path)
+	}
+	git("commit", "-m", "record original pins")
+	for _, path := range paths {
+		git("-C", path, "commit", "--allow-empty", "-m", "fix: edit "+path, "-m", "private body")
+	}
+	git("-C", paths[0], "commit", "--allow-empty", "-m", "test: cover the fix")
+	git("add", "--", paths[0], paths[1])
+	staged := git("write-tree")
+	git("-C", paths[0], "commit", "--allow-empty", "-m", "unstaged child commit")
+
+	// The CLI can run from a nested directory. It should resolve the parent
+	// once and keep using the staged IDs, even when the checkout moves ahead.
+	trace := filepath.Join(t.TempDir(), "git-trace")
+	t.Setenv("GIT_TRACE", trace)
+	t.Chdir("tools")
+	require.NoError(t, runPipeline(nil, pipelineOpts{Yes: true}))
+	log, err := os.ReadFile(trace)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(log), "rev-parse --show-toplevel"))
+	require.Empty(t, commandRoot)
+	require.Equal(t, staged, git("rev-parse", "HEAD^{tree}"))
+	message := git("log", "-1", "--format=%B")
+	require.Contains(t, message, "chore(submodules): update cli, second child")
+	require.Contains(t, message, "fix: edit tools/cli")
+	require.Contains(t, message, "test: cover the fix")
+	require.Contains(t, message, "fix: edit tools/second child")
+	require.NotContains(t, message, "old child commit")
+	require.NotContains(t, message, "unstaged child commit")
+	require.NotContains(t, message, "private body")
+}
+
+func TestSubmoduleShortcutExcludesOrdinaryEdits(t *testing.T) {
+	git := newCommitRepo(t)
+	git("init", "-b", "main", "child")
+	git("-C", "child", "commit", "--allow-empty", "-m", "initial child")
+	git("update-index", "--add", "--cacheinfo", "160000", git("-C", "child", "rev-parse", "HEAD"), "child")
+	cs, err := GetChangeset(false)
+	require.NoError(t, err)
+	require.False(t, cs.onlySubmoduleUpdates(), "new submodule")
+	git("commit", "-m", "initial pin")
+	git("-C", "child", "commit", "--allow-empty", "-m", "new child")
+	git("add", "--", "child")
+	cs, err = GetChangeset(false)
+	require.NoError(t, err)
+	require.True(t, cs.onlySubmoduleUpdates())
+	git("-C", "child", "commit", "--allow-empty", "-m", strings.Repeat("long subject ", 1000))
+	git("add", "--", "child")
+	_, body, err := gitsync.SubmoduleMessage(repoRoot(), []string{"child"})
+	require.NoError(t, err)
+	require.Contains(t, body, "additional revisions omitted")
+	require.Less(t, len(body), 8300)
+	require.NoError(t, os.WriteFile("settings", []byte("private edit"), 0644))
+	git("add", "--", "settings")
+	cs, err = GetChangeset(false)
+	require.NoError(t, err)
+	require.False(t, cs.onlySubmoduleUpdates(), "mixed changes")
+	_, body, err = gitsync.SubmoduleMessage(repoRoot(), []string{"child"})
+	require.Error(t, err)
+	require.Empty(t, body, "never put a regular file patch in a commit message")
+}
+
 // Reproduce the accidental rollback: another machine recorded a newer child,
 // but this checkout still has the old child when the user edits a normal file.
 func TestManagedCommitExcludesStaleCheckouts(t *testing.T) {

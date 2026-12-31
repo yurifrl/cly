@@ -250,6 +250,7 @@ func TestSyncFailedFetchPreservesCommitsAndRetriesChildFirst(t *testing.T) {
 	require.NoError(t, os.Rename(f.parent, f.parent+".down"))
 	require.ErrorContains(t, f.sync(t, true), "fatal:")
 	parent := runGit(t, f.laptop, "rev-parse", "HEAD")
+	require.Contains(t, runGit(t, f.laptop, "log", "-1", "--format=%B"), "laptop setting")
 	require.Equal(t, child, runGit(t, f.laptop, "rev-parse", "HEAD:"+modulePath))
 	require.Equal(t, child, runGit(t, filepath.Join(f.laptop, modulePath), "rev-parse", "HEAD"))
 

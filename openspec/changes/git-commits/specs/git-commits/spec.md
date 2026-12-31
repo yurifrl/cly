@@ -21,6 +21,22 @@ The system SHALL coordinate a main checkout and its initialized, owned submodule
 - **WHEN** a merge or rebase cannot be completed safely
 - **THEN** the command preserves recovery refs, aborts its own failed operation, reports the conflict, and stops before publishing
 
+### Requirement: Avoid redundant work during automatic commits
+The system SHALL process up to two independent submodules concurrently under `--yolo`. Interactive runs and overlapping checkouts SHALL remain sequential. Each invocation SHALL resolve its Git root once and batch file staging within each commit group.
+
+#### Scenario: Only recorded submodule revisions changed
+- **WHEN** an automatic file-level commit updates only existing submodule revisions with no custom planning instructions
+- **THEN** the parent reuses the staged child commit subjects without calling an AI provider
+- **AND** regular parent edits still use the AI planner
+
+#### Scenario: A child fails
+- **WHEN** one or more child commits fail
+- **THEN** the command waits for the local attempts, reports every failure and skips the parent push
+
+#### Scenario: The planner creates multiple commits
+- **WHEN** the file planner returns multiple groups
+- **THEN** the executor batches paths for one group at a time and preserves the boundaries between commits
+
 ### Requirement: Analyze git changeset
 The system SHALL parse git diff output to produce a structured changeset of file-level changes with path, status (A/M/D/R), old path (renames), and hunk metadata.
 
