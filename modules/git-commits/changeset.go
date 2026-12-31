@@ -1,6 +1,7 @@
 package gitcommits
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -47,18 +48,85 @@ type Changeset struct {
 	Files []FileChange
 }
 
+var errNoStagedChanges = errors.New("no staged changes found")
+
+// Preview may need git add to include untracked files. Use a private index
+// after the child invocations so each repository can preview independently.
+func usePreviewIndex() (func(), error) {
+	index, err := gitOutput("rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(index)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "cly-gc-preview-*")
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "index")
+	if data != nil {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
+	}
+	prev, set := os.LookupEnv("GIT_INDEX_FILE")
+	if err := os.Setenv("GIT_INDEX_FILE", path); err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	return func() {
+		if set {
+			os.Setenv("GIT_INDEX_FILE", prev)
+		} else {
+			os.Unsetenv("GIT_INDEX_FILE")
+		}
+		os.RemoveAll(dir)
+	}, nil
+}
+
 // GetChangeset collects the current git changes.
 // If all is true, stages all files (including untracked) first.
 func GetChangeset(all bool) (*Changeset, error) {
+	return collectChangeset(all, false)
+}
+
+func collectChangeset(all, skipGitlinks bool) (*Changeset, error) {
 	// Verify git is available
 	if _, err := exec.LookPath("git"); err != nil {
 		return nil, fmt.Errorf("git not found in PATH: %w", err)
 	}
 
 	if all {
-		// Stage everything including untracked
-		if out, err := gitExec("add", "."); err != nil {
+		args := []string{"add", "--", "."}
+		if skipGitlinks {
+			paths, err := gitlinkPaths()
+			if err != nil {
+				return nil, err
+			}
+			for _, path := range paths {
+				args = append(args, ":(exclude,literal)"+path)
+			}
+		}
+		if out, err := gitExec(args...); err != nil {
 			return nil, fmt.Errorf("git add failed: %s: %w", out, err)
+		}
+	}
+
+	if skipGitlinks {
+		// Also refuse staged additions/deletions (including a previously
+		// untracked embedded repository discovered by git add).
+		raw, err := gitRawOutput("diff", "--cached", "--raw", "--no-renames", "--ignore-submodules=none")
+		if err != nil {
+			return nil, fmt.Errorf("inspect staged submodules: %w", err)
+		}
+		for line := range strings.SplitSeq(raw, "\n") {
+			meta, _, _ := strings.Cut(line, "\t")
+			if strings.HasPrefix(meta, ":160000 ") || strings.Contains(meta, " 160000 ") {
+				return nil, fmt.Errorf("staged submodule change requires manual review: %s", line)
+			}
 		}
 	}
 
@@ -69,18 +137,19 @@ func GetChangeset(all bool) (*Changeset, error) {
 	}
 
 	if strings.TrimSpace(diffOutput) == "" {
-		return nil, fmt.Errorf("no staged changes found")
+		return nil, errNoStagedChanges
 	}
 
 	cs := ParseDiff(diffOutput)
 
-	// Drop stale staged entries (staged earlier but since deleted from the
-	// worktree, or now excluded by the worktree's ignore rules) so the
-	// executor's reset-and-re-add flow cannot fail on them mid-run.
-	pruneStaleStaged(cs)
+	// Only the legacy path re-adds working files during execution. Managed
+	// runs preserve the index, including staged content missing from disk.
+	if !skipGitlinks {
+		pruneStaleStaged(cs)
+	}
 
 	if len(cs.Files) == 0 {
-		return nil, fmt.Errorf("no staged changes found")
+		return nil, errNoStagedChanges
 	}
 
 	return cs, nil

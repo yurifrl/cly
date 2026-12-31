@@ -83,12 +83,25 @@ tasks:
     generates:
       - "{{.BUILD_DIR}}/pi"
 
+  build:git-wrapper:
+    desc: Build the standalone cly-git-wrapper binary
+    cmds:
+      - go build -ldflags="-s -w" -o {{.BUILD_DIR}}/cly-git-wrapper ./cmd/git-wrapper
+    sources:
+      - cmd/git-wrapper/**/*.go
+      - pkg/gitsync/**/*.go
+      - pkg/gitremote/**/*.go
+      - go.mod
+      - go.sum
+    generates:
+      - "{{.BUILD_DIR}}/cly-git-wrapper"
+
   build:all:
-    desc: Build both cly and mcp
-    deps: [build, build:mcp]
+    desc: Build cly, cly-git-wrapper and mcp
+    deps: [build, build:git-wrapper, build:mcp]
 
   install:
-    desc: Install CLI to /usr/local/bin
+    desc: Install cly and cly-git-wrapper to ~/.local/bin
     aliases: [i]
     cmds:
       - go build -ldflags="-s -w -X github.com/yurifrl/cly/cmd.Version={{.VERSION}} -X github.com/yurifrl/cly/cmd.BuildTime={{.BUILD_TIME}}" -o {{.BUILD_DIR}}/{{.BINARY_NAME}} .
@@ -108,7 +121,7 @@ tasks:
       - sudo ln -sf /usr/local/bin/pi /usr/local/bin/p
 
   install:all:
-    desc: Install both cly and mcp
+    desc: Install cly, cly-git-wrapper and mcp
     deps: [install, install:mcp]
 
   test:

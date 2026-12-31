@@ -341,18 +341,20 @@ func ExecuteLine(plan *CommitPlan, cs *Changeset, noVerify bool) ([]CommitResult
 	}
 
 	// Start from a clean index so each group stages only its own hunks.
-	if _, err := gitExec("reset"); err != nil {
-		return nil, fmt.Errorf("git reset failed: %w", err)
+	if err := clearCommitIndex(); err != nil {
+		return nil, err
 	}
 
 	results := make([]CommitResult, 0, len(plan.Groups))
 	failed := 0
 
 	for _, group := range plan.Groups {
-		if err := executeLineGroup(group, byPath, noVerify); err != nil {
+		if err := executeLineGroup(group, byPath, noVerify, plan.indexTree); err != nil {
 			// Discard this group's partial staging; its changes remain in the
 			// working tree.
-			gitExec("reset") //nolint:errcheck
+			if resetErr := clearCommitIndex(); resetErr != nil {
+				return results, errors.Join(err, resetErr)
+			}
 			skipped := errors.Is(err, errNothingToCommit)
 			if !skipped {
 				failed++
@@ -382,9 +384,13 @@ func ExecuteLine(plan *CommitPlan, cs *Changeset, noVerify bool) ([]CommitResult
 	return results, nil
 }
 
-func executeLineGroup(group CommitGroup, byPath map[string]*FileChange, noVerify bool) error {
+func executeLineGroup(group CommitGroup, byPath map[string]*FileChange, noVerify bool, indexTree string) error {
 	for _, f := range group.Files {
 		switch {
+		case indexTree != "" && (f.WholeFile || f.Status == StatusDeleted):
+			if err := stageSnapshot(f, indexTree); err != nil {
+				return err
+			}
 		case f.Status == StatusDeleted:
 			if out, err := gitExec("rm", "--cached", "--ignore-unmatch", "--", f.Path); err != nil {
 				return fmt.Errorf("git rm %q: %s: %w", f.Path, strings.TrimSpace(out), err)

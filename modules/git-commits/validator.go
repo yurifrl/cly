@@ -9,6 +9,9 @@ import (
 // CommitPlan is the validated, execution-ready plan.
 type CommitPlan struct {
 	Groups []CommitGroup
+	// A managed commit must use exactly the reviewed staged versions, even if
+	// a worktree changes while the AI is planning.
+	indexTree string
 }
 
 // CommitGroup is a single commit to be created.

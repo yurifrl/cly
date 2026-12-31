@@ -1,5 +1,26 @@
 ## ADDED Requirements
 
+### Requirement: Synchronize opted-in repositories after local commits
+The system SHALL coordinate a main checkout and its initialized, owned submodules when `--sync` is set and the origin matches `modules.git.sync.repositories`. Pull interception SHALL default to off. Explicit `--no-sync` SHALL bypass synchronization for one invocation.
+
+#### Scenario: The remote is down
+- **WHEN** AI planning and local Git commits succeed but fetch or push fails
+- **THEN** the command retains local commits, reports the original error and exits unsuccessfully
+- **AND** another run can finish publishing with no new changes or AI calls
+
+#### Scenario: Submodule histories diverge
+- **WHEN** two machines commit independent changes in the same managed submodule
+- **THEN** the command merges the child histories and resolves only gitlinks for which it can prove both revisions are included
+- **AND** a pull never pushes, while a `--yolo` run publishes the child before the parent
+
+#### Scenario: The checkout lags the recorded revision
+- **WHEN** a clean child checkout is behind the recorded revision
+- **THEN** the child advances and no stale pin reaches the AI planner or a parent commit
+
+#### Scenario: A file conflict requires intervention
+- **WHEN** a merge or rebase cannot be completed safely
+- **THEN** the command preserves recovery refs, aborts its own failed operation, reports the conflict, and stops before publishing
+
 ### Requirement: Analyze git changeset
 The system SHALL parse git diff output to produce a structured changeset of file-level changes with path, status (A/M/D/R), old path (renames), and hunk metadata.
 

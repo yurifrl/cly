@@ -59,6 +59,11 @@ theme:
   style: charm # Options: charm | dracula | catppuccin
 
 modules:
+  git:
+    protect_force_push: true
+    sync:
+      pull: false
+      repositories: []
   bundle:
     go_file: ~/.config/cly/bundles/Gofile
     js_file: ~/.config/cly/bundles/packages.json

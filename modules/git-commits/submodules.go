@@ -3,100 +3,132 @@ package gitcommits
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/yurifrl/cly/pkg/gitsync"
 	"github.com/yurifrl/cly/pkg/style"
 )
 
-// listSubmodulePaths returns submodule paths declared in .gitmodules,
-// resolved relative to the repo root.
-func listSubmodulePaths() []string {
-	root := repoRoot()
-	if _, err := os.Stat(filepath.Join(root, ".gitmodules")); err != nil {
-		return nil
-	}
-	out, err := gitOutput("config", "--file", ".gitmodules", "--get-regexp", `^submodule\..*\.path$`)
-	if err != nil || out == "" {
-		return nil
+// Read gitlinks from the index, including those whose checkout is missing or
+// whose .gitmodules entry changed. Never mistake a space for a path separator.
+func gitlinkPaths() ([]string, error) {
+	out, err := gitRawOutput("ls-files", "--stage", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("list submodules: %w", err)
 	}
 	var paths []string
-	scanner := bufio.NewScanner(strings.NewReader(out))
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) >= 2 {
-			paths = append(paths, fields[1])
+	for entry := range strings.SplitSeq(out, "\x00") {
+		if strings.HasPrefix(entry, "160000 ") {
+			_, path, _ := strings.Cut(entry, "\t")
+			paths = append(paths, path)
 		}
 	}
-	return paths
+	return paths, nil
 }
 
-// submoduleStatus describes what's dirty in a submodule.
-type submoduleStatus struct {
-	Path       string
-	HasStaged  bool
-	Unstaged   []string // unstaged-modified or untracked paths (porcelain lines)
-}
-
-// dirtySubmodules returns submodule paths that have uncommitted changes
-// (staged, unstaged, or untracked) in their working tree.
-func dirtySubmodules() []string {
-	statuses := submoduleStatuses()
-	var out []string
-	for _, s := range statuses {
-		out = append(out, s.Path)
+// Preserve gc's normal opt-in for submodule recursion outside managed
+// workspaces. An embedded repository alone isn't a submodule declaration.
+func declaredSubmodules() ([]string, error) {
+	if _, err := os.Stat(filepath.Join(repoRoot(), ".gitmodules")); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
-	return out
+	out, err := gitRawOutput("config", "-z", "--file", ".gitmodules", "--get-regexp", "^submodule[.].*[.]path$")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for entry := range strings.SplitSeq(out, "\x00") {
+		if _, path, ok := strings.Cut(entry, "\n"); ok && path != "" {
+			if !filepath.IsLocal(path) || filepath.Clean(path) == "." {
+				return nil, fmt.Errorf("invalid submodule path %q", path)
+			}
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
 }
 
-// submoduleStatuses returns one entry per dirty submodule with staged/unstaged breakdown.
-func submoduleStatuses() []submoduleStatus {
-	paths := listSubmodulePaths()
-	if len(paths) == 0 {
-		return nil
+func prepareSubmodules(opts pipelineOpts, workspace *gitsync.Workspace) error {
+	list := gitlinkPaths
+	if workspace == nil {
+		list = declaredSubmodules
+	}
+	paths, err := list()
+	if err != nil {
+		return err
 	}
 	root := repoRoot()
-	var dirty []submoduleStatus
-	for _, p := range paths {
-		abs := filepath.Join(root, p)
-		if _, err := os.Stat(filepath.Join(abs, ".git")); err != nil {
+	var dirty []string
+	var errs []error
+	for _, path := range paths {
+		if workspace != nil && !workspace.Managed(path) {
 			continue
 		}
-		cmd := exec.Command("git", "status", "--porcelain")
-		cmd.Dir = abs
-		outBytes, err := cmd.Output()
+		dir := filepath.Join(root, path)
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+			if !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("inspect %s: %w", path, err))
+			}
+			continue // not initialized
+		}
+		args := []string{"status", "--porcelain"}
+		if workspace != nil {
+			args = append(args, "--ignore-submodules=all")
+		}
+		status := exec.Command("git", args...)
+		status.Dir = dir
+		output, err := status.Output()
 		if err != nil {
+			errs = append(errs, fmt.Errorf("inspect %s: %w", path, gitCommandError(err)))
 			continue
 		}
-		trimmed := bytes.TrimSpace(outBytes)
-		if len(trimmed) == 0 {
-			continue
+		for line := range strings.SplitSeq(string(output), "\n") {
+			if len(line) >= 2 && (opts.All || (line[0] != ' ' && line[0] != '?')) {
+				dirty = append(dirty, path)
+				break
+			}
 		}
-		s := submoduleStatus{Path: p}
-		// Canonical staged-changes check: use the *same* diff invocation that
-		// GetChangeset relies on. `--quiet` can disagree with parsed output
-		// (e.g. empty rename-detected diffs), so trust the parser's view.
-		diffCmd := exec.Command("git", "-c", "diff.submodule=short", "diff", "--cached", "-M", "--no-color", "--binary")
-		diffCmd.Dir = abs
-		if diffOut, err := diffCmd.Output(); err == nil && len(bytes.TrimSpace(diffOut)) > 0 {
-			s.HasStaged = true
+	}
+	if len(dirty) > 0 && (opts.Yes || confirmSubmoduleCommit(dirty)) {
+		for _, path := range dirty {
+			if err := commitSubmodule(path, opts); err != nil {
+				errs = append(errs, err)
+			}
 		}
-		for _, line := range strings.Split(string(trimmed), "\n") {
-			if len(line) < 2 {
+	}
+
+	// In managed workspaces RecordLocal owns every pin, including commits made
+	// independently of gc. A different checkout by itself is not a pin update.
+	if workspace == nil && !opts.DryRun && !opts.JSON && len(errs) == 0 {
+		for _, path := range paths {
+			cmd := exec.Command("git", "--literal-pathspecs", "diff", "--quiet", "--", path)
+			cmd.Dir = root
+			if _, err := cmd.Output(); err == nil {
+				continue
+			} else if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
+				errs = append(errs, fmt.Errorf("inspect submodule pointer %s: %w", path, gitCommandError(err)))
 				continue
 			}
-			index := line[0]
-			worktree := line[1]
-			if index == '?' || worktree != ' ' {
-				s.Unstaged = append(s.Unstaged, line)
+			if out, err := gitExec("--literal-pathspecs", "add", "--", path); err != nil {
+				errs = append(errs, fmt.Errorf("stage submodule %s: %s: %w", path, strings.TrimSpace(out), err))
+				continue
 			}
+			fmt.Println(style.SubtleStyle.Render(fmt.Sprintf("   staged submodule pointer: %s", path)))
 		}
-		dirty = append(dirty, s)
 	}
-	return dirty
+	return errors.Join(errs...)
 }
 
 // confirmSubmoduleCommit asks the user whether to commit dirty submodules first.
@@ -117,82 +149,54 @@ func confirmSubmoduleCommit(paths []string) bool {
 	return lower == "" || lower == "y" || lower == "yes"
 }
 
-// commitSubmodules invokes the cly git-commits pipeline (this same binary)
-// inside each submodule path, propagating the relevant flags.
-func commitSubmodules(paths []string, opts pipelineOpts) error {
+// Child invocations only commit local files. The outer workspace coordinates
+// pins and remote operations after all local attempts have finished.
+func commitSubmodule(path string, opts pipelineOpts) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate cly binary: %w", err)
 	}
-	root := repoRoot()
-	for _, p := range paths {
-		fmt.Println()
-		fmt.Println(style.BlueStyle.Render(fmt.Sprintf("📦 git-commits in submodule: %s", p)))
+	fmt.Println(style.BlueStyle.Render(fmt.Sprintf("📦 git-commits in submodule: %s", path)))
+	args := []string{"git-commits"}
+	if opts.DryRun || opts.JSON {
+		args = append(args, "--dry-run")
+	}
+	if opts.Yes {
+		args = append(args, "--yes")
+	}
+	if opts.All {
+		args = append(args, "--all")
+	}
+	if opts.NoVerify {
+		args = append(args, "--no-verify")
+	}
+	if opts.Strategy != "" && opts.Strategy != StrategyFile {
+		args = append(args, "--strategy", opts.Strategy)
+	}
+	if opts.Ignored {
+		args = append(args, "--ignored")
+	}
+	if opts.Sync {
+		args = append(args, "--no-submodule")
+	}
+	if opts.Planner != "" {
+		args = append(args, "--planner", opts.Planner)
+	}
+	if opts.NoJev {
+		args = append(args, "--no-jev")
+	}
+	if opts.Prompt != "" {
+		args = append(args, "--prompt", opts.Prompt)
+	}
 
-		args := []string{"git-commits"}
-		if opts.DryRun {
-			args = append(args, "--dry-run")
-		}
-		if opts.Yes {
-			args = append(args, "--yes")
-		}
-		if opts.All {
-			args = append(args, "--all")
-		}
-		if opts.NoVerify {
-			args = append(args, "--no-verify")
-		}
-		if opts.Strategy != "" && opts.Strategy != StrategyFile {
-			args = append(args, "--strategy", opts.Strategy)
-		}
-		if opts.Ignored {
-			args = append(args, "--ignored")
-		}
-		if opts.NoSubmodule {
-			args = append(args, "--no-submodule")
-		}
-		if opts.Prompt != "" {
-			args = append(args, "--prompt", opts.Prompt)
-		}
-		// Intentionally NOT propagated: --json, --yolo, --push (push happens
-		// only for the parent repo).
-
-		cmd := exec.Command(exe, args...)
-		cmd.Dir = filepath.Join(root, p)
-		cmd.Stdin = os.Stdin
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("submodule %s: %w", p, err)
-		}
-		// Stage the updated submodule pointer in the parent so it lands in
-		// the parent commit alongside the rest of the changes.
-		if out, err := gitExec("add", "--", p); err != nil {
-			return fmt.Errorf("stage submodule pointer %s: %s: %w", p, strings.TrimSpace(out), err)
-		}
+	cmd := exec.Command(exe, args...)
+	cmd.Dir = filepath.Join(repoRoot(), path)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	var stderr bytes.Buffer
+	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("submodule %s: %s: %w", path, strings.TrimSpace(stderr.String()), err)
 	}
 	return nil
-}
-
-// stageUnstagedSubmodulePointers `git add`s every submodule path whose
-// pointer in the parent working tree differs from the index. Returns
-// the paths that were staged.
-func stageUnstagedSubmodulePointers() ([]string, error) {
-	paths := listSubmodulePaths()
-	if len(paths) == 0 {
-		return nil, nil
-	}
-	var staged []string
-	for _, p := range paths {
-		cmd := exec.Command("git", "diff", "--quiet", "--", p)
-		cmd.Dir = repoRoot()
-		if err := cmd.Run(); err == nil {
-			continue
-		}
-		if out, err := gitExec("add", "--", p); err != nil {
-			return staged, fmt.Errorf("stage submodule %s: %s: %w", p, strings.TrimSpace(out), err)
-		}
-		staged = append(staged, p)
-	}
-	return staged, nil
 }

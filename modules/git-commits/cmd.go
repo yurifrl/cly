@@ -2,6 +2,7 @@ package gitcommits
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 	"github.com/yurifrl/cly/pkg/ai"
@@ -14,6 +15,8 @@ var (
 	jsonFlag        bool
 	noVerifyFlag    bool
 	yoloFlag        bool
+	syncFlag        bool
+	noSyncFlag      bool
 	strategyFlag    string
 	plannerFlag     string
 	noJevFlag       bool
@@ -49,6 +52,8 @@ AI provider: %s (configure via modules.git-commits.ai in config)`,
 	cmd.Flags().BoolVarP(&jsonFlag, "json", "j", false, "Output raw JSON plan")
 	cmd.Flags().BoolVarP(&noVerifyFlag, "no-verify", "n", false, "Bypass pre-commit hooks")
 	cmd.Flags().BoolVar(&yoloFlag, "yolo", false, "Stage all, auto-confirm, push to current branch")
+	cmd.Flags().BoolVar(&syncFlag, "sync", false, "Sync allowlisted repositories after local commits, including pending work (push with --yolo)")
+	cmd.Flags().BoolVar(&noSyncFlag, "no-sync", false, "Bypass --sync for this invocation")
 	cmd.Flags().StringVarP(&strategyFlag, "strategy", "s", "file", "Split strategy: file (whole files) or line (hunk-level)")
 	cmd.Flags().StringVar(&plannerFlag, "planner", "", "Commit planner: jev (default; bundle votes + chat messages) or chat (LLM plans from diffs)")
 	cmd.Flags().BoolVar(&noJevFlag, "no-jev", false, "Skip the jev planner and use the chat planner directly")
@@ -68,6 +73,7 @@ func run(cmd *cobra.Command, args []string) error {
 		NoVerify:    noVerifyFlag,
 		Prompt:      promptFlag,
 		Push:        yoloFlag,
+		Sync:        syncFlag && !noSyncFlag && os.Getenv("CLY_GIT_NO_SYNC") != "1",
 		Strategy:    strategyFlag,
 		Planner:     plannerFlag,
 		NoJev:       noJevFlag,

@@ -2,7 +2,9 @@ package gitcommits
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yurifrl/cly/pkg/ai"
 	"github.com/yurifrl/cly/pkg/config"
+	"github.com/yurifrl/cly/pkg/gitsync"
 	"github.com/yurifrl/cly/pkg/style"
 )
 
@@ -20,6 +23,7 @@ type pipelineOpts struct {
 	JSON        bool
 	NoVerify    bool
 	Push        bool
+	Sync        bool
 	Strategy    string
 	Planner     string
 	NoJev       bool
@@ -32,6 +36,8 @@ const (
 	StrategyFile = "file"
 	StrategyLine = "line"
 )
+
+var errAborted = errors.New("commit cancelled")
 
 func runPipeline(cmd *cobra.Command, opts pipelineOpts) error {
 	// Validate strategy
@@ -48,39 +54,94 @@ func runPipeline(cmd *cobra.Command, opts pipelineOpts) error {
 		return fmt.Errorf("git not found in PATH — install git first")
 	}
 
-	// Submodules: if any have uncommitted changes, optionally commit them first.
-	if !opts.NoSubmodule {
-		if statuses := submoduleStatuses(); len(statuses) > 0 {
-			var commitable []string
-			for _, s := range statuses {
-				if !s.HasStaged && !opts.All {
-					fmt.Println(style.SubtleStyle.Render(fmt.Sprintf("⏭  submodule %s: nothing staged, skipping (%d unstaged/untracked)", s.Path, len(s.Unstaged))))
-					continue
-				}
-				commitable = append(commitable, s.Path)
-			}
-			if len(commitable) > 0 {
-				commit := opts.Yes || confirmSubmoduleCommit(commitable)
-				if commit {
-					if err := commitSubmodules(commitable, opts); err != nil {
-						return fmt.Errorf("committing submodules: %w", err)
-					}
-				} else {
-					fmt.Println(style.SubtleStyle.Render("   skipping submodule commits"))
-				}
-			}
-		}
-
-		// Stage any submodule whose pointer is unstaged in the parent so it
-		// gets included in the parent commit plan. Covers the case where the
-		// submodule was already committed (by us or another session) but its
-		// new pointer was never `git add`-ed in the parent.
-		if staged, err := stageUnstagedSubmodulePointers(); err == nil && len(staged) > 0 {
-			for _, p := range staged {
-				fmt.Println(style.SubtleStyle.Render(fmt.Sprintf("   staged submodule pointer: %s", p)))
-			}
+	// Only the outer invocation owns synchronization. Children make ordinary
+	// local commits, and a failed remote must never block those commits.
+	var workspace *gitsync.Workspace
+	if opts.Sync {
+		var err error
+		workspace, err = gitsync.Open(repoRoot())
+		if err != nil {
+			return err
 		}
 	}
+	return runWorkspace(opts, strategy, workspace)
+}
+
+func runWorkspace(opts pipelineOpts, strategy string, workspace *gitsync.Workspace) error {
+	preview := opts.DryRun || opts.JSON
+	if workspace != nil && !preview {
+		fmt.Fprintln(os.Stderr, "[cly] Managed sync after local commits (bypass with --no-sync)")
+		if err := workspace.Prepare(); err != nil {
+			return err
+		}
+	}
+	opts.Sync = workspace != nil
+	var childrenErr error
+	if !opts.NoSubmodule {
+		childrenErr = prepareSubmodules(opts, workspace)
+		if childrenErr != nil && !opts.Sync {
+			return childrenErr
+		}
+	}
+
+	localErr := commitLocal(opts, strategy)
+	if errors.Is(localErr, errAborted) {
+		return childrenErr
+	}
+	if !opts.Sync && localErr != nil {
+		return localErr
+	}
+	if opts.Sync && errors.Is(localErr, errNoStagedChanges) {
+		// A previous run may have committed successfully but failed to push.
+		localErr = nil
+	}
+	if err := errors.Join(childrenErr, localErr); err != nil {
+		return fmt.Errorf("local commit errors (skipped sync and push): %w", err)
+	}
+	if preview {
+		return nil
+	}
+	if workspace != nil {
+		if err := workspace.RecordLocal(); err != nil {
+			return fmt.Errorf("record local submodules (skipped sync and push): %w", err)
+		}
+		if err := workspace.Sync(opts.Push); err != nil {
+			return fmt.Errorf("sync failed after local commits: %w", err)
+		}
+		return nil
+	}
+	if opts.Push {
+		branch, err := gitOutput("rev-parse", "--abbrev-ref", "HEAD")
+		if err != nil {
+			return fmt.Errorf("failed to get current branch: %w", err)
+		}
+		fmt.Println(style.BlueStyle.Render(fmt.Sprintf("🚀 Pushing to %s...", branch)))
+		if out, err := gitExecPush("push", "origin", branch); err != nil {
+			return fmt.Errorf("git push failed: %s: %w", strings.TrimSpace(out), err)
+		}
+		fmt.Println(style.GreenStyle.Render("✓ Pushed!"))
+	}
+	return nil
+}
+
+func commitLocal(opts pipelineOpts, strategy string) error {
+	if opts.DryRun || opts.JSON {
+		restore, err := usePreviewIndex()
+		if err != nil {
+			return err
+		}
+		defer restore()
+	}
+	// Skip the AI config (including secret resolution) on a clean retry.
+	preStaged, err := stagedFiles()
+	if err != nil {
+		return fmt.Errorf("failed to inspect staged files: %w", err)
+	}
+	cs, err := collectChangeset(opts.All, opts.Sync || opts.NoSubmodule)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("   Found %d file(s) (%s)\n", len(cs.Files), humanSize(changesetSize(cs)))
 
 	// Load config
 	batchSize := defaultBatchSize
@@ -139,24 +200,6 @@ func runPipeline(cmd *cobra.Command, opts pipelineOpts) error {
 		}
 	}
 
-	// Create LLM client
-	client, err := ai.NewClientWith(ai.LookupModuleOverride("git-commits"))
-	if err != nil {
-		return fmt.Errorf("failed to create AI client: %w\nCheck the configured AI providers and their credentials", err)
-	}
-
-	// Step 1: Analyze changeset
-	fmt.Printf("⏳ Analyzing changes... (AI: %s)\n", activeLLMSummary())
-	preStaged, err := stagedFiles()
-	if err != nil {
-		return fmt.Errorf("failed to inspect staged files: %w", err)
-	}
-	cs, err := GetChangeset(opts.All)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("   Found %d file(s) (%s)\n", len(cs.Files), humanSize(changesetSize(cs)))
-
 	if !opts.Ignored && len(ignorePatterns) > 0 {
 		removed, err := filterIgnored(cs, ignorePatterns, preStaged)
 		if err != nil {
@@ -168,10 +211,26 @@ func runPipeline(cmd *cobra.Command, opts pipelineOpts) error {
 				fmt.Printf("     - %s\n", p)
 			}
 			if len(cs.Files) == 0 {
-				return fmt.Errorf("no staged changes after applying ignore patterns")
+				return fmt.Errorf("%w after applying ignore patterns", errNoStagedChanges)
 			}
 		}
 	}
+
+	var indexTree string
+	if opts.Sync || opts.NoSubmodule {
+		indexTree, err = gitOutput("write-tree")
+		if err != nil {
+			return fmt.Errorf("snapshot staged files: %w", err)
+		}
+	}
+
+	// Initialize AI only for actual changes. A retry with a clean checkout
+	// needs neither a new commit nor a reachable AI provider.
+	client, err := ai.NewClientWith(ai.LookupModuleOverride("git-commits"))
+	if err != nil {
+		return fmt.Errorf("failed to create AI client: %w\nCheck the configured AI providers and their credentials", err)
+	}
+	fmt.Printf("⏳ Analyzing changes... (AI: %s)\n", activeLLMSummary())
 
 	// Step 2: Batch
 	var batches []Batch
@@ -277,7 +336,7 @@ func runPipeline(cmd *cobra.Command, opts pipelineOpts) error {
 			goto execute
 		case ConfirmNo:
 			fmt.Println("Aborted.")
-			return nil
+			return errAborted
 		case ConfirmRevise:
 			// Append the user's guidance and re-plan
 			fmt.Println()
@@ -287,6 +346,16 @@ func runPipeline(cmd *cobra.Command, opts pipelineOpts) error {
 	}
 
 execute:
+	if indexTree != "" {
+		current, err := gitOutput("write-tree")
+		if err != nil {
+			return fmt.Errorf("check staged files: %w", err)
+		}
+		if current != indexTree {
+			return fmt.Errorf("staged files changed during commit planning, retry with the updated index")
+		}
+		plan.indexTree = indexTree
+	}
 	// Step 6: Execute
 	fmt.Println(style.BlueStyle.Render(fmt.Sprintf("⚡ Creating %d commits...", len(plan.Groups))))
 	var results []CommitResult
@@ -295,6 +364,13 @@ execute:
 	} else {
 		results, err = Execute(plan, opts.NoVerify)
 	}
+	if err != nil && indexTree != "" {
+		// Successful groups are already in HEAD. Reinstating the reviewed
+		// index leaves the other changes staged, even for partially staged files.
+		if out, restoreErr := gitExec("read-tree", indexTree); restoreErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore staged snapshot %s: %s: %w", indexTree, out, restoreErr))
+		}
+	}
 	// Don't return err yet — print results first, then report at the end
 
 	// Print results
@@ -302,6 +378,7 @@ execute:
 	successCount, skippedCount, failedCount := 0, 0, 0
 	for _, r := range results {
 		if r.Failed {
+			err = errors.Join(err, fmt.Errorf("%s: %w", r.Title, r.Err))
 			failedCount++
 			fmt.Printf("%s %s (%d files): %v\n",
 				style.RedStyle.Render("✗ FAIL"),
@@ -326,9 +403,11 @@ execute:
 		successCount++
 	}
 	switch {
+	case err != nil && failedCount == 0:
+		return err
 	case failedCount > 0:
 		fmt.Printf("\n%s\n", style.YellowStyle.Render(fmt.Sprintf(
-			"Done! Created %d/%d commits; %d failed, %d skipped — failed groups' changes are left unstaged in the working tree.",
+			"Created %d/%d commits; %d failed, %d skipped.",
 			successCount, len(results), failedCount, skippedCount)))
 	case skippedCount > 0:
 		fmt.Printf("\n%s\n", style.GreenStyle.Render(fmt.Sprintf(
@@ -336,19 +415,6 @@ execute:
 			successCount, len(results), skippedCount)))
 	default:
 		fmt.Printf("\n%s\n", style.GreenStyle.Render(fmt.Sprintf("Done! Created %d/%d commits.", successCount, len(results))))
-	}
-
-	// Push if requested — only a fully successful run is worth pushing.
-	if opts.Push && failedCount == 0 {
-		branch, err := gitOutput("rev-parse", "--abbrev-ref", "HEAD")
-		if err != nil {
-			return fmt.Errorf("failed to get current branch: %w", err)
-		}
-		fmt.Println(style.BlueStyle.Render(fmt.Sprintf("🚀 Pushing to %s...", branch)))
-		if out, err := gitExecPush("push", "origin", branch); err != nil {
-			return fmt.Errorf("git push failed: %s: %w", strings.TrimSpace(out), err)
-		}
-		fmt.Println(style.GreenStyle.Render("✓ Pushed!"))
 	}
 
 	return err

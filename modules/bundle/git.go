@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	pkgconfig "github.com/yurifrl/cly/pkg/config"
+	"github.com/yurifrl/cly/pkg/gitremote"
 )
 
 // GitBundler syncs a list of git repositories into a directory.
@@ -106,7 +107,7 @@ func parseGitRepo(source string) (gitRepo, error) {
 		rawURL = s
 	case strings.Contains(s, "://"):
 		rawURL = s
-	case isSCPStyle(s):
+	case gitremote.SCPStyle(s):
 		rawURL = s
 	case strings.Count(s, "/") == 1:
 		owner, repo, _ := strings.Cut(s, "/")
@@ -136,16 +137,6 @@ func parseGitRepo(source string) (gitRepo, error) {
 	return gitRepo{name: name, url: rawURL}, nil
 }
 
-// isSCPStyle reports whether s looks like git@host:path (no scheme, colon
-// before the first slash).
-func isSCPStyle(s string) bool {
-	colon := strings.Index(s, ":")
-	if colon <= 0 || strings.Contains(s, "://") {
-		return false
-	}
-	return !strings.Contains(s[:colon], "/")
-}
-
 func validShorthandSegment(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.HasPrefix(s, ".") && !strings.ContainsAny(s, `:\@`)
 }
@@ -156,7 +147,7 @@ func gitRepoName(raw string) (string, error) {
 		if u, err := url.Parse(path); err == nil {
 			path = u.Path
 		}
-	} else if isSCPStyle(path) {
+	} else if gitremote.SCPStyle(path) {
 		path = path[strings.Index(path, ":")+1:]
 	}
 	path = strings.TrimRight(path, "/")
@@ -210,7 +201,7 @@ func (b *GitBundler) Sync(bundleFile string, verbose bool, _ bool, _ bool, _ boo
 		default:
 			origin, _ := runGit("-C", target, "remote", "get-url", "origin")
 			origin = strings.TrimSpace(origin)
-			if origin != "" && canonicalGitRemote(origin) != canonicalGitRemote(repo.url) {
+			if origin != "" && gitremote.Canonical(origin) != gitremote.Canonical(repo.url) {
 				printRed(fmt.Sprintf("  %s: origin is %s, Gitfile wants %s", repo.name, origin, repo.url))
 				failed = append(failed, repo.name)
 				continue
@@ -379,26 +370,6 @@ func canRemoveRepo(dir string) (bool, string) {
 		return false, fmt.Sprintf("%d unpushed commit(s)", n)
 	}
 	return true, ""
-}
-
-// canonicalGitRemote reduces HTTPS, SSH and scp-style remotes for the same
-// repository to one comparable string.
-func canonicalGitRemote(raw string) string {
-	s := strings.TrimSpace(raw)
-	if strings.Contains(s, "://") {
-		if u, err := url.Parse(s); err == nil {
-			path := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
-			return strings.ToLower(u.Hostname()) + "/" + path
-		}
-	}
-	if isSCPStyle(s) {
-		hostPart, path, _ := strings.Cut(s, ":")
-		if at := strings.LastIndex(hostPart, "@"); at >= 0 {
-			hostPart = hostPart[at+1:]
-		}
-		return strings.ToLower(hostPart) + "/" + strings.TrimSuffix(strings.Trim(path, "/"), ".git")
-	}
-	return filepath.Clean(s)
 }
 
 func runGit(args ...string) (string, error) {

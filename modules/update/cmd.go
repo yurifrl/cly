@@ -2,21 +2,23 @@ package update
 
 import (
 	"context"
+	"debug/buildinfo"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/creativeprojects/go-selfupdate"
 	"github.com/spf13/cobra"
-	"github.com/yurifrl/cly/pkg/config"
-	"github.com/yurifrl/cly/pkg/style"
 	"github.com/yurifrl/cly/modules/memwatch"
 	"github.com/yurifrl/cly/modules/pi"
+	"github.com/yurifrl/cly/pkg/config"
+	"github.com/yurifrl/cly/pkg/style"
 )
 
 const (
@@ -27,10 +29,10 @@ const (
 )
 
 var (
-	remote      bool
-	bumpFlag    string
-	piNoExt     bool
-	sourceFlag  string
+	remote     bool
+	bumpFlag   string
+	piNoExt    bool
+	sourceFlag string
 )
 
 func Register(parent *cobra.Command) {
@@ -41,7 +43,8 @@ func Register(parent *cobra.Command) {
 		Long: `Update cly by building from local source or downloading from GitHub.
 
 By default, builds from local source, increments the local alpha counter
-(.local-version), and installs to /usr/local/bin/cly.
+(.local-version), and installs cly and cly-git-wrapper to ~/.local/bin.
+The wrapper does not replace Git unless you explicitly link it as git.
 
 Use --bump to cut a real release tag (patch/minor/major) and push it to
 GitHub, which triggers CI to build and publish a GitHub release.
@@ -172,55 +175,73 @@ func updateLocal(cmd *cobra.Command) error {
 	fmt.Printf("%s Building cly %s from %s\n",
 		style.BlueStyle.Render("⚡"), version, sourceDir)
 
-	tmpFile, err := os.CreateTemp("", "cly-build-*")
-	if err != nil {
-		return fmt.Errorf("failed to create temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	tmpFile.Close()
-	os.Remove(tmpPath)
-
 	// Build embedded web frontends.
 	// Keeps `cly u` a single command for source builds.
 	if err := buildWebBundles(sourceDir); err != nil {
 		return fmt.Errorf("web build failed: %w", err)
 	}
 
-	buildCmd := exec.Command("go", "build",
-		fmt.Sprintf("-ldflags=%s", ldflags),
-		"-o", tmpPath,
-		".",
-	)
-	buildCmd.Dir = sourceDir
-	buildCmd.Stdout = os.Stdout
-	buildCmd.Stderr = os.Stderr
-	if env, eerr := prepareBuild(sourceDir); eerr != nil {
+	env, eerr := prepareBuild(sourceDir)
+	if eerr != nil {
 		fmt.Printf("%s prepare: %v (continuing with os.Environ)\n",
 			style.YellowStyle.Render("⚠️"), eerr)
-	} else {
-		buildCmd.Env = env
+		env = nil
 	}
-
-	if err := buildCmd.Run(); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("build failed: %w", err)
+	if err := buildLocalBinaries(sourceDir, destPath, ldflags, env); err != nil {
+		return err
 	}
-
-	if out, err := exec.Command("codesign", "--force", "--sign", "-", tmpPath).CombinedOutput(); err != nil {
-		fmt.Printf("%s codesign failed (non-fatal): %v — %s\n",
-			style.YellowStyle.Render("⚠️"), err, strings.TrimSpace(string(out)))
-	}
-
-	if err := copyFileExec(tmpPath, destPath); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("failed to install binary: %w", err)
-	}
-	os.Remove(tmpPath)
-
-	fmt.Printf("%s Installed to %s\n", style.GreenStyle.Render("✅"), destPath)
-
 	installCompletions(destPath)
+	return nil
+}
 
+// Build both binaries before replacing either. Only the DotFiles launcher
+// opts into shadowing git, so a source update never writes a file named git.
+func buildLocalBinaries(sourceDir, destPath, ldflags string, env []string) error {
+	wrapper := filepath.Join(filepath.Dir(destPath), "cly-git-wrapper")
+	if filepath.Clean(destPath) == wrapper {
+		return fmt.Errorf("cly and its Git wrapper cannot share the same destination")
+	}
+	if info, err := os.Lstat(wrapper); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to overwrite %s: not a regular file", wrapper)
+		}
+		build, err := buildinfo.ReadFile(wrapper)
+		if err != nil || build.Path != "github.com/yurifrl/cly/cmd/git-wrapper" {
+			return fmt.Errorf("refusing to overwrite %s: not a cly Git wrapper", wrapper)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	tmp, err := os.MkdirTemp("", "cly-build-*")
+	if err != nil {
+		return fmt.Errorf("create build directory: %w", err)
+	}
+	defer os.RemoveAll(tmp)
+	targets := []struct{ pkg, flags, src, dst string }{
+		{".", ldflags, filepath.Join(tmp, binaryName), destPath},
+		{"./cmd/git-wrapper", "-s -w", filepath.Join(tmp, "cly-git-wrapper"), wrapper},
+	}
+	for _, target := range targets {
+		build := exec.Command("go", "build", "-ldflags="+target.flags, "-o", target.src, target.pkg)
+		build.Dir, build.Env = sourceDir, env
+		build.Stdout, build.Stderr = os.Stdout, os.Stderr
+		if err := build.Run(); err != nil {
+			return fmt.Errorf("build %s: %w", target.pkg, err)
+		}
+		if runtime.GOOS == "darwin" {
+			if out, err := exec.Command("codesign", "--force", "--sign", "-", target.src).CombinedOutput(); err != nil {
+				fmt.Printf("%s codesign failed for %s (non-fatal): %v — %s\n",
+					style.YellowStyle.Render("⚠️"), target.pkg, err, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	for _, target := range targets {
+		if err := copyFileExec(target.src, target.dst); err != nil {
+			return fmt.Errorf("install %s: %w", target.dst, err)
+		}
+		fmt.Printf("%s Installed to %s\n", style.GreenStyle.Render("✅"), target.dst)
+	}
 	return nil
 }
 

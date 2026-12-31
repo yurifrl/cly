@@ -38,18 +38,20 @@ func Execute(plan *CommitPlan, noVerify bool) ([]CommitResult, error) {
 
 	// Start from a clean index: each group stages only its own files, so no
 	// group can inherit another's leftovers. Working tree is preserved.
-	if _, err := gitExec("reset"); err != nil {
-		return nil, fmt.Errorf("git reset failed: %w", err)
+	if err := clearCommitIndex(); err != nil {
+		return nil, err
 	}
 
 	results := make([]CommitResult, 0, len(plan.Groups))
 	failed := 0
 
 	for _, group := range plan.Groups {
-		if err := executeGroup(group, noVerify); err != nil {
+		if err := executeGroup(group, noVerify, plan.indexTree); err != nil {
 			// Discard this group's partial staging; its changes remain in the
 			// working tree.
-			gitExec("reset") //nolint:errcheck
+			if resetErr := clearCommitIndex(); resetErr != nil {
+				return results, errors.Join(err, resetErr)
+			}
 			skipped := errors.Is(err, errNothingToCommit)
 			if !skipped {
 				failed++
@@ -80,9 +82,24 @@ func Execute(plan *CommitPlan, noVerify bool) ([]CommitResult, error) {
 	return results, nil
 }
 
-func executeGroup(group CommitGroup, noVerify bool) error {
+// Do not continue with a failed group's partial staging in the index. Never
+// recurse into child repositories while preparing a parent commit.
+func clearCommitIndex() error {
+	if out, err := gitExec("reset", "--no-recurse-submodules"); err != nil {
+		return fmt.Errorf("git reset failed: %s: %w", strings.TrimSpace(out), err)
+	}
+	return nil
+}
+
+func executeGroup(group CommitGroup, noVerify bool, indexTree string) error {
 	// Stage files for this group
 	for _, f := range group.Files {
+		if indexTree != "" {
+			if err := stageSnapshot(f, indexTree); err != nil {
+				return err
+			}
+			continue
+		}
 		switch f.Status {
 		case StatusAdded, StatusModified:
 			if out, err := gitExec("add", "--", f.Path); err != nil {
@@ -128,6 +145,19 @@ func executeGroup(group CommitGroup, noVerify bool) error {
 	return nil
 }
 
+// Never re-add a managed file from the working tree. Besides preserving
+// unstaged edits, this prevents a changed path from becoming a new gitlink.
+func stageSnapshot(f CommitFile, tree string) error {
+	args := []string{"--literal-pathspecs", "restore", "--staged", "--source=" + tree, "--", f.Path}
+	if f.OldPath != "" && f.OldPath != f.Path {
+		args = append(args, f.OldPath)
+	}
+	if out, err := gitExec(args...); err != nil {
+		return fmt.Errorf("stage %q: %s: %w", f.Path, strings.TrimSpace(out), err)
+	}
+	return nil
+}
+
 // indexIsClean reports whether nothing is staged for commit.
 func indexIsClean() bool {
 	_, err := gitExec("diff", "--cached", "--quiet")
@@ -136,13 +166,8 @@ func indexIsClean() bool {
 
 // gitOutput runs a git command from the repo root and returns trimmed stdout only.
 func gitOutput(args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = repoRoot()
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	out, err := gitRawOutput(args...)
+	return strings.TrimSpace(out), err
 }
 
 // gitRawOutput runs a git command from the repo root and returns raw stdout without trimming.
@@ -152,7 +177,15 @@ func gitRawOutput(args ...string) (string, error) {
 	cmd.Dir = repoRoot()
 	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return "", gitCommandError(err)
 	}
 	return string(out), nil
+}
+
+func gitCommandError(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		return fmt.Errorf("%s: %w", strings.TrimSpace(string(exit.Stderr)), err)
+	}
+	return err
 }

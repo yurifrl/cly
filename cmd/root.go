@@ -20,6 +20,7 @@ import (
 	"github.com/yurifrl/cly/modules/dotfiles"
 	envsmod "github.com/yurifrl/cly/modules/envs"
 	"github.com/yurifrl/cly/modules/every"
+	"github.com/yurifrl/cly/modules/git"
 	gitcommits "github.com/yurifrl/cly/modules/git-commits"
 	"github.com/yurifrl/cly/modules/helpy"
 	llmchat "github.com/yurifrl/cly/modules/llm-chat"
@@ -90,6 +91,7 @@ func init() {
 	dotfiles.Register(RootCmd)
 	every.Register(RootCmd)
 	envsmod.Register(RootCmd)
+	git.Register(RootCmd)
 	gitcommits.Register(RootCmd)
 	helpy.Register(RootCmd)
 	llmchat.Register(RootCmd)

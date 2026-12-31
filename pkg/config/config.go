@@ -117,6 +117,11 @@ modules:
   # backup:
   #   gcs_bucket: op://Personal/gcs-backup/bucket-name
   #   gcs_token: op://Personal/gcs-backup/token
+  git:
+    protect_force_push: true
+    sync:
+      pull: false
+      repositories: []
   git-commits:
     batch_size: 40000
     timeout: 30000
