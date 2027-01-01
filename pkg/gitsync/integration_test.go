@@ -146,31 +146,106 @@ func TestSyncStaleCheckoutDoesNotRollBackPin(t *testing.T) {
 	require.Equal(t, before, runGit(t, f.parent, "rev-parse", "HEAD"))
 }
 
-func TestSyncParentConflictRestoresLocalWork(t *testing.T) {
+func TestSyncParentConflictCanAbortOrContinue(t *testing.T) {
 	f := newSyncFixture(t)
 	local := edit(t, f.laptop, "settings", "laptop setting")
 	remote := edit(t, f.mac, "settings", "mac setting")
 	runGit(t, f.mac, "push", "origin", "main")
 
-	require.ErrorContains(t, f.sync(t, true), "settings")
-	require.Equal(t, local, runGit(t, f.laptop, "rev-parse", "HEAD"))
-	require.Empty(t, runGit(t, f.laptop, "status", "--porcelain"))
+	err := f.sync(t, true)
+	require.ErrorContains(t, err, "CONFLICT (content)")
+	require.ErrorContains(t, err, "rebase paused in "+f.laptop)
+	require.ErrorContains(t, err, `"settings"`)
+	require.ErrorContains(t, err, "git rebase --continue")
+	require.ErrorContains(t, err, "git rebase --abort")
+	require.Equal(t, "UU settings", runGit(t, f.laptop, "status", "--porcelain"))
+	require.Equal(t, local, runGit(t, f.laptop, "rev-parse", "REBASE_HEAD"))
 	require.Contains(t, runGit(t, f.laptop, "for-each-ref", "--format=%(objectname)", "refs/cly/backups"), local)
 	require.Equal(t, remote, runGit(t, f.parent, "rev-parse", "HEAD"))
+	require.ErrorContains(t, f.sync(t, true), "rebase already in progress")
+
+	runGit(t, f.laptop, "rebase", "--abort")
+	require.Equal(t, local, runGit(t, f.laptop, "rev-parse", "HEAD"))
+	require.Empty(t, runGit(t, f.laptop, "status", "--porcelain"))
+
+	// A managed pull stops in exactly the same place and never pushes.
+	require.ErrorContains(t, f.sync(t, false), "rebase paused")
+	require.NoError(t, os.WriteFile(filepath.Join(f.laptop, "settings"), []byte("combined\n"), 0644))
+	runGit(t, f.laptop, "add", "--", "settings")
+	require.ErrorContains(t, f.sync(t, true), "rebase already in progress")
+	runGit(t, f.laptop, "rebase", "--continue")
+	require.Equal(t, "combined", runGit(t, f.laptop, "show", "HEAD:settings"))
+	require.Equal(t, remote, runGit(t, f.parent, "rev-parse", "HEAD"))
+	require.NoError(t, f.sync(t, true))
+	require.Equal(t, "combined", runGit(t, f.parent, "show", "HEAD:settings"))
 }
 
-func TestSyncChildConflictPreservesBothHistories(t *testing.T) {
+func TestSyncChildConflictCanAbortOrContinue(t *testing.T) {
 	f := newSyncFixture(t)
 	dir := filepath.Join(f.laptop, modulePath)
 	local := edit(t, dir, "config", "laptop setting")
 	parent := pin(t, f.laptop)
 	remote := f.advanceMac(t)
 
-	require.ErrorContains(t, f.sync(t, true), "config")
+	err := f.sync(t, true)
+	require.ErrorContains(t, err, "merge paused in "+dir)
+	require.ErrorContains(t, err, `"config"`)
+	require.ErrorContains(t, err, "git merge --continue")
+	require.ErrorContains(t, err, "git merge --abort")
+	require.Equal(t, "UU config", runGit(t, dir, "status", "--porcelain"))
+	require.Contains(t, runGit(t, dir, "for-each-ref", "--format=%(objectname)", "refs/cly/backups"), local)
+	require.ErrorContains(t, f.sync(t, true), "merge already in progress")
 	require.Equal(t, local, runGit(t, dir, "rev-parse", "HEAD"))
 	require.Equal(t, parent, runGit(t, f.laptop, "rev-parse", "HEAD"))
-	require.Empty(t, runGit(t, f.laptop, "status", "--porcelain"))
 	require.Equal(t, remote, runGit(t, f.child, "rev-parse", "HEAD"))
+	runGit(t, dir, "merge", "--abort")
+	require.Equal(t, local, runGit(t, dir, "rev-parse", "HEAD"))
+	require.Empty(t, runGit(t, f.laptop, "status", "--porcelain"))
+
+	require.ErrorContains(t, f.sync(t, false), "merge paused")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config"), []byte("combined\n"), 0644))
+	runGit(t, dir, "add", "--", "config")
+	runGit(t, dir, "merge", "--continue")
+	merged := runGit(t, dir, "rev-parse", "HEAD")
+	runGit(t, dir, "merge-base", "--is-ancestor", local, merged)
+	runGit(t, dir, "merge-base", "--is-ancestor", remote, merged)
+	require.NoError(t, f.sync(t, true))
+	require.Equal(t, merged, runGit(t, f.child, "rev-parse", "HEAD"))
+	require.Equal(t, merged, runGit(t, f.parent, "rev-parse", "HEAD:"+modulePath))
+}
+
+func TestSyncMixedConflictStagesOnlyVerifiedPins(t *testing.T) {
+	f := newSyncFixture(t)
+	dir := filepath.Join(f.laptop, modulePath)
+	local := edit(t, dir, "hardware", "laptop setting")
+	remote := f.advanceMac(t)
+	files := []string{"settings", "App Support.json"}
+	for _, parent := range []string{f.laptop, f.mac} {
+		for _, name := range files {
+			require.NoError(t, os.WriteFile(filepath.Join(parent, name), []byte(filepath.Base(parent)+"\n"), 0644))
+		}
+		runGit(t, parent, "add", "--", modulePath, files[0], files[1])
+		runGit(t, parent, "commit", "-m", "update CLI and settings")
+	}
+	runGit(t, f.mac, "push", "origin", "main")
+	err := f.sync(t, true)
+	require.ErrorContains(t, err, "rebase paused")
+	require.ErrorContains(t, err, `"App Support.json"`)
+	require.ErrorContains(t, err, `"settings"`)
+	require.Equal(t, "App Support.json\nsettings", runGit(t, f.laptop, "diff", "--name-only", "--diff-filter=U"))
+	merged := runGit(t, dir, "rev-parse", "HEAD")
+	runGit(t, dir, "merge-base", "--is-ancestor", local, merged)
+	runGit(t, dir, "merge-base", "--is-ancestor", remote, merged)
+	require.Equal(t, merged, runGit(t, f.laptop, "rev-parse", ":"+modulePath))
+	require.Equal(t, remote, runGit(t, f.child, "rev-parse", "HEAD"))
+	for _, name := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(f.laptop, name), []byte("combined\n"), 0644))
+		runGit(t, f.laptop, "add", "--", name)
+	}
+	runGit(t, f.laptop, "rebase", "--continue")
+	require.Equal(t, merged, runGit(t, f.laptop, "rev-parse", "HEAD:"+modulePath))
+	require.NoError(t, f.sync(t, true))
+	require.Equal(t, merged, runGit(t, f.parent, "rev-parse", "HEAD:"+modulePath))
 }
 
 func beforePush(t *testing.T, bare, script string) {

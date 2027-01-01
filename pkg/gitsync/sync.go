@@ -139,11 +139,20 @@ func (w *Workspace) align(c repo, local, remote string) error {
 			opt = "--ff"
 		}
 		if _, err := c.git("merge", "--no-edit", "--no-autostash", opt, target); err != nil {
-			if _, active := c.git("rev-parse", "--verify", "--quiet", "MERGE_HEAD"); active == nil {
-				_, abortErr := c.git("merge", "--abort")
-				return errors.Join(err, abortErr)
+			if _, checkErr := c.git("rev-parse", "--verify", "--quiet", "MERGE_HEAD"); checkErr != nil {
+				if exitCode(checkErr, 1) {
+					return err
+				}
+				return errors.Join(err, checkErr)
 			}
-			return err
+			pending, inspectErr := c.conflicts()
+			if inspectErr != nil {
+				return errors.Join(err, inspectErr)
+			}
+			if len(pending) == 0 {
+				return c.abortFailedOperation("merge", err)
+			}
+			return errors.Join(err, c.paused("merge", pending))
 		}
 		if forward {
 			logf("%s: fast-forwarded", c.name)

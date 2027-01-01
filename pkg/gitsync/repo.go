@@ -76,6 +76,13 @@ func (r repo) checkOrigin(push bool) error {
 	return nil
 }
 
+// CheckOperation guards automatic staging outside a managed sync, including
+// child gc processes. A paused operation still matters after git add has
+// removed all unmerged index entries.
+func CheckOperation(dir string) error {
+	return (repo{dir: dir, name: filepath.Base(dir)}).checkOperation()
+}
+
 func (r repo) checkOperation() error {
 	dir, err := r.git("rev-parse", "--absolute-git-dir")
 	if err != nil {
@@ -83,6 +90,13 @@ func (r repo) checkOperation() error {
 	}
 	for _, name := range []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG", "index.lock"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			if name == "rebase-merge" || name == "MERGE_HEAD" {
+				operation := "rebase"
+				if name == "MERGE_HEAD" {
+					operation = "merge"
+				}
+				return fmt.Errorf("%s already in progress in %s. Check git status, then use git %s --continue or git %s --abort", operation, r.dir, operation, operation)
+			}
 			return fmt.Errorf("%s: %s already exists, finish the current Git operation first", r.name, name)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err

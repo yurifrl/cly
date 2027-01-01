@@ -45,8 +45,19 @@ the recorded revision. A checkout behind that revision cannot automatically
 downgrade the parent. Keep intentional pins, branch changes and submodule
 additions or removals separate from automatic sync.
 
-If a merge or rebase hits file conflicts, the command reports Git's error
-and attempts to abort its own operation. Successful earlier commits and
-pushes remain in place. Inspect `git status` in each affected repository and
-`git for-each-ref refs/cly/backups/` for the previous tips. Resolve genuine
-conflicts manually in the affected repository, then rerun the sync.
+## Resolve a paused sync
+
+When files conflict, cly leaves Git paused and lists the affected paths.
+It can still stage a managed submodule revision that includes both sides
+of a conflict. Earlier local commits and backup refs remain available.
+
+1. In the repository printed by cly, run `git status`. Edit the conflicting
+   files and stage each resolution with `git add -- <path>` or `git rm -- <path>`.
+2. For a parent rebase, run `git rebase --continue` or cancel with
+   `git rebase --abort`. For a submodule merge, run `git merge --continue`
+   or `git merge --abort` inside that submodule. Repeat if Git stops again.
+3. Once Git finishes, return to the parent and rerun the original command.
+   Use `cly git sync` to finish locally or `cly gc --yolo --sync` to publish.
+
+Aborting cancels only the active operation. To inspect earlier tips, run
+`git for-each-ref refs/cly/backups/` in the affected repository.

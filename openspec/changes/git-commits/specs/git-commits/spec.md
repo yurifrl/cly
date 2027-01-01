@@ -18,8 +18,14 @@ The system SHALL coordinate a main checkout and its initialized, owned submodule
 - **THEN** the child advances and no stale pin reaches the AI planner or a parent commit
 
 #### Scenario: A file conflict requires intervention
-- **WHEN** a merge or rebase cannot be completed safely
-- **THEN** the command preserves recovery refs, aborts its own failed operation, reports the conflict, and stops before publishing
+- **WHEN** a parent rebase or child merge encounters a file conflict
+- **THEN** the command retains recovery refs, reports the Git error, lists unresolved paths and leaves the operation open without starting a push
+- **AND** Git's native continue and abort commands work in the indicated repository
+- **AND** automatic commits refuse to stage or commit an in-progress resolution
+
+#### Scenario: A file and a managed submodule conflict together
+- **WHEN** the child revision contains both sides of a three-way submodule update
+- **THEN** the command stages that revision and leaves the file conflict open for manual resolution
 
 ### Requirement: Avoid redundant work during automatic commits
 The system SHALL process up to two independent submodules concurrently under `--yolo`. Interactive runs and overlapping checkouts SHALL remain sequential. Each invocation SHALL resolve its Git root once and batch file staging within each commit group.

@@ -188,3 +188,27 @@ func TestManagedRetryWithoutNewChanges(t *testing.T) {
 	require.Equal(t, pending, git("-C", origin, "rev-parse", "main"))
 	require.Equal(t, "2", git("rev-list", "--count", "HEAD"))
 }
+
+func TestPlainWipCannotStageOrCommitPausedRebase(t *testing.T) {
+	git := newCommitRepo(t)
+	for _, change := range []string{"middle", "latest"} {
+		require.NoError(t, os.WriteFile("settings", []byte(change+"\n"), 0644))
+		git("commit", "-am", change)
+	}
+	// Replay the latest edit without its prerequisite to get real index stages.
+	out, err := exec.Command("git", "rebase", "--merge", "--onto", "HEAD~2", "HEAD^").CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(out), "CONFLICT")
+	opts := pipelineOpts{All: true, Yes: true, Push: true}
+	before := git("ls-files", "-u")
+	require.NotEmpty(t, before)
+	require.ErrorContains(t, runPipeline(nil, opts), "git rebase --continue")
+	require.Equal(t, before, git("ls-files", "-u"))
+
+	require.NoError(t, os.WriteFile("settings", []byte("resolved\n"), 0644))
+	git("add", "--", "settings")
+	require.ErrorContains(t, runPipeline(nil, opts), "git rebase --abort")
+	require.Equal(t, "resolved", git("show", ":settings"))
+	require.Equal(t, "before", git("show", "HEAD:settings"))
+	git("rebase", "--abort")
+}

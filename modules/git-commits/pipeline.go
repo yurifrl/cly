@@ -77,6 +77,12 @@ func runWorkspace(opts pipelineOpts, strategy string, workspace *gitsync.Workspa
 		if err := workspace.Prepare(); err != nil {
 			return err
 		}
+	} else if !preview {
+		// A plain git wip must not stage conflict markers or commit someone
+		// else's staged resolution while a merge or rebase is paused.
+		if err := gitsync.CheckOperation(repoRoot()); err != nil {
+			return err
+		}
 	}
 	opts.Sync = workspace != nil
 	var childrenErr error
